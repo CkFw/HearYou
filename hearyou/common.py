@@ -4,7 +4,9 @@
 # HEARYOU — общие константы, пути и утилиты. Обновляется редко.
 
 
+from hashlib import md5
 from kivy.clock import Clock
+import base64
 import hashlib
 import hmac
 import json
@@ -555,3 +557,88 @@ def short_path(path):
 
 # ---------------------------------------------------------------- v3.1.x: общие помощники профиля/файлов (вынесены из дизайн-системы)
 
+def my_prof_payload():
+    """v3.1.0: своё фото+описание для синхронизации профиля с пиром."""
+    bio = str(load_json(CONFIG_PATH, {}).get("bio") or "")[:600]
+    av = b""
+    try:
+        av = read_enc_file(AVATAR_PATH)[:200000]
+    except Exception:
+        av = b""
+    if len(av) > 120000:
+        av = b""
+    return {"h": md5(bio.encode("utf-8") + av).hexdigest(),
+            "bio": bio,
+            "av": base64.b64encode(av).decode("ascii") if av else ""}
+
+
+def _row_ts(r):
+    """v3.1.9: ts строки истории ([text, mine, system, ts]) как float."""
+    try:
+        return float(r[3])
+    except Exception:
+        return 0.0
+
+
+def human_size(n):
+    """0 -> '0 Б', 1536 -> '1.5 КБ', 5 МБ -> '5.0 МБ'."""
+    try:
+        n = float(n)
+    except Exception:
+        n = 0.0
+    if n < 1024:
+        return "%d Б" % int(n)
+    for unit in ("КБ", "МБ", "ГБ"):
+        n /= 1024.0
+        if n < 1024 or unit == "ГБ":
+            return "%.1f %s" % (n, unit)
+    return "%.1f ГБ" % n
+
+
+def file_marker(name, size):
+    """Маркер файла в истории: '[Ф] имя · 1.2 МБ'."""
+    return FILE_PREFIX + name + " · " + human_size(size)
+
+
+def file_parse(text):
+    """'[Ф] имя · 1.2 МБ' -> ('имя', '1.2 МБ'); не файл -> ('', '')."""
+    t = str(text or "")
+    if not t.startswith(FILE_PREFIX):
+        return "", ""
+    rest = t[len(FILE_PREFIX):]
+    if " · " not in rest:
+        return rest.strip(), ""
+    name, sz = rest.rsplit(" · ", 1)
+    return name.strip(), sz.strip()
+
+
+def file_disp_name(name, maxchars=26):
+    """Имя для пузыря: середина длинного имени заменяется многоточием."""
+    name = str(name or "")
+    if len(name) <= maxchars:
+        return name
+    ext = os.path.splitext(name)[1]
+    stem = name[:len(name) - len(ext)] or name
+    head = max((maxchars - 1 - len(ext)) // 2, 3)
+    tail = max(maxchars - 1 - len(ext) - head, 3)
+    return stem[:head] + "…" + stem[len(stem) - tail:] + ext
+
+
+def file_fid(ts):
+    try:
+        return int(round(float(ts) * 1000.0))
+    except Exception:
+        return int(time.time() * 1000.0)
+
+
+def file_final_path(ts, name):
+    """Итоговый путь файла у получателя: ~/hearyou_files/<fid>_<имя>."""
+    return os.path.join(FILE_DIR, "%d_%s" % (file_fid(ts), name))
+
+
+# v3.4.5: миниатюры для превью — полное 12 Мп фото это ~48 МБ RGBA-текстуры,
+# а текстуры >4096px на части Android вообще не создаются. Рисуем уменьшенную
+# копию (PIL, кэш в ~/hearyou_files/.thumbs); нет PIL — как раньше, целиком.
+IMG_THUMB_MAX = 640
+HIST_PAGE = 100          # v3.4.5: сколько пузырей ленты строим за раз
+_THUMB_PIL = [None]
