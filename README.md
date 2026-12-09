@@ -59,15 +59,15 @@ HEARYOU общается **напрямую между устройствами*
 ### ПК (Windows / Linux)
 
 ```bash```
-git clone https://github.com/ClarkFw/p2pMessenger.git
-cd p2pMessenger
+git clone https://github.com/ClarkFw/HearYou.git
+cd HearYou
 pip install kivy
 python main.py
 ``````
 
 ### Android (Pydroid 3)
 
-1. Установи [Pydroid 3](https://play.google.com/store/apps/details?id=ru.iiec.pydroid3)
+1. Установи [Pydroid 3]
 2. Внутри — `pip install kivy`
 3. Открой `main.py` и нажми ▶
 
