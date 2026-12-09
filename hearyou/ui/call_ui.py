@@ -3,7 +3,7 @@
 
 
 from kivy.clock import Clock
-from kivy.core.image import CoreImage
+from kivy.core.image import Image as CoreImage
 from kivy.graphics import Color
 from kivy.graphics import Ellipse
 from kivy.graphics import Line
@@ -22,7 +22,7 @@ import time
 import traceback
 from hearyou.audio import FRAME, _jni, circle_gif_bytes, circle_wav_of, is_phone, vm_play_worker
 from hearyou.common import OK, VM_RATE, esc
-from hearyou.design import ACCENT_BTN, GRAY_BTN, GREEN_BTN, TXT, TXT_MUTED, avatar_label, card_bg, img_pil, photo_avatar, styled_button
+from hearyou.design import ACCENT_BTN, GRAY_BTN, GREEN_BTN, Scrim, TXT, TXT_MUTED, avatar_label, card_bg, img_pil, photo_avatar, styled_button
 GREEN = (0.2902, 0.8706, 0.502, 1)   # #4ADE80
 RED = (0.9725, 0.4431, 0.4431, 1)    # #F87171
 GRAY = (0.2275, 0.2549, 0.3137, 1)   # #3A4150
