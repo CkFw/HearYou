@@ -2,6 +2,16 @@
 # HEARYOU — экран регистрации: ввод ника, проверка (свободен/занят), вход.
 
 
+from kivy.clock import Clock
+from kivy.core.window import Window
+from kivy.metrics import dp
+from kivy.uix.anchorlayout import AnchorLayout
+from kivy.uix.boxlayout import BoxLayout
+from kivy.uix.label import Label
+import json
+from hearyou.common import BAD, CONFIG_PATH, FG, MUTED, NICK_RE, OK, VERSION, WARN, esc, load_json, save_json
+from hearyou.design import ACCENT_BTN, CARD, GRAY_BTN, TXT, avatar_label, card_bg, divider, status_label, styled_button, styled_input
+from hearyou.mqtt import MQTT_PREFIX
 class RegScreenMixin:
     def build_reg_screen(self):
         root = AnchorLayout(anchor_x="center", anchor_y="center")
