@@ -12,9 +12,9 @@ from kivy.uix.spinner import Spinner
 from kivy.uix.togglebutton import ToggleButton
 import io
 import traceback
-from hearyou.audio import _jni
+from hearyou.audio import _SDAudio, _jni
 from hearyou.common import BAD, CONFIG_PATH, FG, OK, PEERS_PATH, SECRET_PATH, VERSION, esc, load_json, load_store, save_json, short_id, write_enc_file
-from hearyou.design import ACCENT_BTN, ACCENT_CHOICES, CARD, GRAY_BTN, RED_BTN, TXT, TXT_MUTED, card_bg, divider, hint_label, photo_avatar, status_label, styled_button, styled_input
+from hearyou.design import ACCENT_BTN, ACCENT_CHOICES, CARD, GRAY_BTN, RED_BTN, Scrim, TXT, TXT_MUTED, card_bg, divider, hint_label, photo_avatar, status_label, styled_button, styled_input
 class ModalMixin:
     # ---------------------------------------------------------------- каркас
     def _show_modal(self, title, rows):

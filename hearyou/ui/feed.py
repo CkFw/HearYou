@@ -11,8 +11,8 @@ from kivy.uix.button import Button
 import time
 import traceback
 from hearyou.audio import is_phone
-from hearyou.common import FG, HIST_PAGE, _row_ts, esc, file_fid
-from hearyou.design import ACCENT_BTN, GRAY_BTN, _btn_text, avatar_label, hint_label, photo_avatar
+from hearyou.common import FG, esc
+from hearyou.design import ACCENT_BTN, BubbleRow, GRAY_BTN, HIST_PAGE, _btn_text, _row_ts, avatar_label, file_fid, hint_label, photo_avatar
 class ChatViewMixin:
     # ---------------------------------------------------------------- пусто
     def _empty_state(self, text):
