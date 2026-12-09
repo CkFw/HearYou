@@ -1,0 +1,104 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  pc:
+    name: PC (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            sep: ';'
+          - os: ubuntu-latest
+            sep: ':'
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install kivy pyinstaller
+
+      - name: Build executable
+        run: >
+          pyinstaller --onefile --windowed --name hearyou
+          --icon icon.ico
+          --add-data "icon.ico${{ matrix.sep }}."
+          main.py
+
+      - name: Rename artifact (Linux)
+        if: runner.os == 'Linux'
+        run: mv dist/hearyou dist/hearyou-linux
+
+      - name: Rename artifact (Windows)
+        if: runner.os == 'Windows'
+        run: Move-Item dist/hearyou.exe dist/hearyou-windows.exe
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hearyou-${{ matrix.os }}
+          path: dist/hearyou-*
+          retention-days: 30
+
+  android:
+    name: Android (APK)
+    runs-on: ubuntu-latest
+    if: github.event_name != 'pull_request'
+    container: ghcr.io/kivy/buildozer:latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Prepare git for buildozer
+        run: git config --global --add safe.directory $GITHUB_WORKSPACE
+
+      - name: Cache buildozer
+        uses: actions/cache@v4
+        with:
+          path: |
+            /root/.buildozer
+            /root/.android
+          key: buildozer-${{ hashFiles('buildozer.spec') }}
+          restore-keys: buildozer-
+
+      - name: Build APK
+        run: buildozer android debug
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hearyou-android-apk
+          path: bin/*.apk
+          retention-days: 30
+
+  release:
+    name: Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [pc, android]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/hearyou-windows.exe
+            dist/hearyou-linux
+            dist/*.apk
