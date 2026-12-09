@@ -15,10 +15,10 @@ import os
 import threading
 import time
 import traceback
-from hearyou.compat import _VIDEO_OK
 from hearyou.audio import AGC, HighPassFilter, VID_H, VID_W, _vmv_cam_open_android, circle_attach_audio, is_phone, soft_clip, vm_play_worker, vm_read_wav, vm_record_worker, vm_sec_dur, vmv_build_gif
-from hearyou.common import ADDR_RE, BAD, FG, FILE_AUD_EXT, FILE_DIR, FILE_IMG_EXT, FILE_MAX, FILE_MEDIA_EXT, FILE_MIME, FILE_PREFIX, FILE_SENT_PATH, MUTED, OK, VERSION, VMV_MAX_FRAMES, VMV_MAX_SEC, VM_MIN_SEC, VM_RATE, WARN, esc, load_json, open_url_external, short_path
-from hearyou.design import ACCENT_BTN, BG, FIELD, GRAY_BTN, RoundButton, TXT, TXT_MUTED, TXT_MUTED_HEX, _apply_theme, _btn_text, _recolor_tree, _row_ts, _set_icon_a, _theme_vals, file_fid, file_final_path, file_parse, human_size, status_label
+from hearyou.common import ACCENT_BTN, ADDR_RE, BAD, FG, FILE_AUD_EXT, FILE_DIR, FILE_IMG_EXT, FILE_MAX, FILE_MEDIA_EXT, FILE_MIME, FILE_PREFIX, FILE_SENT_PATH, MUTED, OK, VERSION, VMV_MAX_FRAMES, VMV_MAX_SEC, VM_MIN_SEC, VM_RATE, WARN, _row_ts, esc, file_fid, file_final_path, file_parse, human_size, load_json, open_url_external, short_path
+from hearyou.compat import _VIDEO_OK
+from hearyou.design import BG, FIELD, GRAY_BTN, RoundButton, TXT, TXT_MUTED, TXT_MUTED_HEX, _apply_theme, _btn_text, _recolor_tree, _set_icon_a, _theme_vals, status_label
 class ComposeMixin:
     _live_state = None
     _live_ev = None

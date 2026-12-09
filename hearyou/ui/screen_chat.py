@@ -15,8 +15,8 @@ from kivy.uix.gridlayout import GridLayout
 from kivy.uix.label import Label
 from kivy.uix.scrollview import ScrollView
 from hearyou.audio import is_phone
-from hearyou.common import OK
-from hearyou.design import ACCENT_BTN, BG, GRAY_BTN, GREEN_BTN, SURFACE, TXT, _btn_text, _set_icon_a, avatar_label, gear_button, hint_label, icon_button, status_label, styled_input, vector_icon
+from hearyou.common import ACCENT_BTN, OK
+from hearyou.design import BG, GRAY_BTN, GREEN_BTN, SURFACE, TXT, _btn_text, _set_icon_a, avatar_label, gear_button, hint_label, icon_button, status_label, styled_input, vector_icon
 from hearyou.ui.app import main
 class _RootFL(FloatLayout):
     """v2.9.0: свайп вправо на телефоне возвращает из переписки к чатам."""
