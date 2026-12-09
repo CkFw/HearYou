@@ -10,6 +10,7 @@
 ![python](https://img.shields.io/badge/python-3.8%2B-4ADE80)
 ![kivy](https://img.shields.io/badge/UI-Kivy-8A92A2)
 ![platform](https://img.shields.io/badge/platform-Android%20%7C%20Windows%20%7C%20Linux-8A92A2)
+![license](https://img.shields.io/badge/license-AGPL--3.0-blue)
 
 </div>
 
@@ -135,3 +136,11 @@ compat + common -> design -> ui/*
 - [ ] Сквозная верификация ключей (сравнение отпечатков)
 - [ ] Свой брокер в один клик (Docker)
 - [ ] Автосборки APK и exe в CI
+
+## Лицензия
+
+Проект распространяется по лицензии [**GNU AGPL-3.0**](LICENSE).
+
+Если ты доработаешь HEARYOU и откроешь доступ к нему по сети (например, поднимешь
+свой брокер или сервис поверх него), по условиям AGPL ты обязан открыть исходники
+своей версии под той же лицензией.
