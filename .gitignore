@@ -1,0 +1,15 @@
+__pycache__/
+*.pyc
+hearyou.json
+hearyou_peers.json
+hearyou_secret.bin
+hearyou_avatar.jpg
+hearyou_history*
+.hearyou_id/
+hearyou_files/
+hearyou_voice/
+hearyou_outbox.bin
+hearyou_error.txt
+hearyou_diag.txt
+build/
+dist/
