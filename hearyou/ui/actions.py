@@ -1,0 +1,1084 @@
+# -*- coding: utf-8 -*-
+# HEARYOU — действия пользователя: подключение, отправка, статус-строка.
+
+
+class ComposeMixin:
+    _live_state = None
+    _live_ev = None
+    _live_hide_ev = None
+
+    # ------------------- v3.5.6: живая смена темы/акцента без перезапуска
+    def _apply_theme_live(self, old_theme, old_accent, cfg):
+        """Применяет новую тему/акцент из cfg немедленно: глобальные
+        константы + перекраска уже созданных виджетов (canvas Color и
+        свойства) + пересборка списка чатов и ленты (там markup-цвета)."""
+        new_theme = str(cfg.get("theme") or "dark")
+        new_accent = str(cfg.get("accent") or "Фиолетовый")
+        old_vals, _, _ = _theme_vals(old_theme, old_accent)
+        new_vals, new_theme, new_accent = _theme_vals(new_theme, new_accent)
+        cmap = {}
+        for k, v in new_vals.items():
+            ov = tuple(old_vals.get(k, ()))
+            if ov and ov != tuple(v):
+                cmap.setdefault(ov, tuple(v))
+        _apply_theme(new_theme, new_accent)
+        try:
+            Window.clearcolor = BG
+        except Exception:
+            pass
+        roots = []
+        try:
+            roots.extend(Window.children)
+        except Exception:
+            pass
+        if not roots and self.root is not None:
+            roots.append(self.root)
+        for r in roots:
+            _recolor_tree(r, cmap)
+        try:
+            self.update_title()
+        except Exception:
+            pass
+        try:
+            self.refresh_chat_list()
+        except Exception:
+            pass
+        try:
+            self.rebuild_messages()
+        except Exception:
+            traceback.print_exc()
+
+    def set_conn(self, text, kind=""):
+        color = {"ok": OK, "bad": BAD, "warn": WARN}.get(kind, MUTED)
+        self.conn_label.text = "[color=" + color + "]" + esc(text) + "[/color]"
+        if self.modal_open and self.modal_status is not None:
+            self.modal_status.text = self.conn_label.text
+
+    def copy_addr(self):
+        from kivy.core.clipboard import Clipboard
+        be = self.backend
+        addr = self.my_addr or be.my_addr()
+        self.my_addr = addr
+        if addr:
+            Clipboard.copy(addr)
+            self.set_conn("Адрес скопирован: " + addr, "ok")
+        else:
+            self.set_conn("Адрес пока неизвестен", "warn")
+
+    def try_connect(self):
+        text = self.peer_input.text if self.peer_input else ""
+        if not text.strip():
+            self.set_conn("Введи ник или IP:PORT", "warn")
+            return
+        res = self.backend.connect_to(text)
+        if res:
+            self.set_conn(res, "warn")
+            if ADDR_RE.match(text.strip().lower()):
+                # прямой dial по адресу при NAT часто не проходит —
+                # через 25 сек подскажем путь через ретранслятор
+                Clock.schedule_once(
+                    lambda dt: self._addr_dial_check(text), 25.0)
+
+    def _addr_dial_check(self, text):
+        try:
+            be = self.backend
+            if not any(s.online for s in be.sessions.values()):
+                self.set_conn("Напрямую не вышло (NAT). Открой «+ Новый чат» "
+                              "и введи НИК собеседника — свяжу через ретранслятор", "warn")
+        except Exception:
+            pass
+
+    def try_send(self):
+        text = self.msg_input.text.strip()
+        if not text:
+            return
+        if not self.active_key:
+            # молча не выходим: объясняем, почему ничего не ушло
+            # (иначе набранный текст навсегда застревает в поле)
+            self.set_conn("Сначала выбери чат (≡) или создай новый «+»", "warn")
+            return
+        sess = self.backend.sessions.get(self.active_key)
+        if sess is None or not sess.online:
+            self.set_conn("Собеседник не подключён — писать нельзя", "warn")
+            return
+        # v3.5.30: ответ на сообщение — цитата-префикс «> …»
+        rep_msg = getattr(self, "_reply_to", None)
+        if rep_msg:
+            q = " ".join(str(rep_msg).split())[:160]
+            if q:
+                text = "> " + q + "\n" + text
+            self._cancel_reply()
+        self.msg_input.text = ""
+        self._live_stop()
+        self.backend.send_text(self.active_key, text)
+
+    # ------------------- v3.5.30: ссылки, копирование текста, ответ
+
+    def _open_msg_link(self, url):
+        """Тап по ссылке в пузыре — открыть браузером ОС."""
+        open_url_external(url)
+        self.set_conn("Открываю ссылку...", "ok")
+
+    def _msg_context_menu(self, reply_text, copy_text):
+        """v3.5.31: зажатие/ПКМ по сообщению — меню «Ответить»/«Скопировать всё»."""
+        from kivy.core.clipboard import Clipboard
+        rows = []
+        if copy_text:
+            info = status_label()
+            info.color = TXT
+            info.text = esc(str(copy_text or "")[:1500])
+            rows.append(info)
+
+        def _reply(i):
+            self.close_modal()
+            self._start_reply(reply_text)
+
+        def _copy(i):
+            Clipboard.copy(copy_text)
+            self.close_modal()
+            self.set_conn("Скопировано", "ok")
+
+        rows.append(self._modal_btn("Ответить", ACCENT_BTN, _reply))
+        if copy_text:
+            rows.append(self._modal_btn("Скопировать всё", ACCENT_BTN, _copy))
+        rows.append(self._modal_btn("Закрыть", GRAY_BTN,
+                                    lambda i: self.close_modal()))
+        self._show_modal("Сообщение", rows)
+
+    def _start_reply(self, text):
+        """Свайп влево по сообщению — бар «Ответ: …» над панелью ввода."""
+        q = " ".join(str(text or "").split())[:120]
+        if not q:
+            return
+        self._reply_to = text
+        self._reply_lbl.text = ("[color=" + MUTED + "]Ответ:[/color] "
+                                + esc(q))
+        self._reply_bar.height = dp(30)
+        self._reply_bar.opacity = 1
+
+    def _cancel_reply(self, *a):
+        self._reply_to = None
+        try:
+            self._reply_bar.height = dp(0)
+            self._reply_bar.opacity = 0
+        except AttributeError:
+            pass
+
+    # ------------------------- v3.4.11: живой статус (я печатаю/пишу ГС/файл)
+
+    def _live_pulse(self, st):
+        key = self.active_key
+        if not key:
+            return
+        sess = self.backend.sessions.get(key)
+        if sess is None or not sess.online:
+            return
+        self._live_state = st
+        self.backend._live_send(key, st)
+        if getattr(self, "_live_ev", None) is None:
+            self._live_ev = Clock.schedule_interval(self._live_tick, 4.0)
+
+    def _live_tick(self, dt):
+        st = getattr(self, "_live_state", None)
+        key = self.active_key
+        if st is None or not key:
+            return
+        self.backend._live_send(key, st)
+
+    def _live_stop(self):
+        self._live_state = None
+        ev = getattr(self, "_live_ev", None)
+        if ev is not None:
+            ev.cancel()
+        self._live_ev = None
+
+    def _on_text_changed(self, instance, value):
+        if (getattr(self, "_vm_rec", None) is not None
+                or getattr(self, "_vmv", None) is not None):
+            return
+        if value:
+            self._live_pulse("typing")
+        else:
+            self._live_stop()
+        self._update_send_face()
+
+    # ------------------------------------ v3.5.21: адаптивная кнопка
+    # отправки/микрофона. v3.5.26 — hold + переключение: поле пустое —
+    # кнопка «ГС», зажал — запись голосового, отпустил — стоп и
+    # отправка; короткий тап — лицо меняется на «Кружок», зажал
+    # «Кружок» — камера пишет видео (до 15 с), отпустил — GIF уходит
+    # как файл. В поле текст — всегда кнопка «Отправить».
+
+    def _vm_ind_btn(self):
+        """Кнопка-индикатор записи: адаптивная (send_btn) или левый микрофон."""
+        if getattr(self, "_vm_from_send", False):
+            return getattr(self, "send_btn", None)
+        return (getattr(self, "_vm_mic_btn", None)
+                or getattr(self, "send_btn", None))
+
+    def _update_send_face(self):
+        """Лицо адаптивной кнопки (v3.5.26, три состояния): в поле
+        текст — кнопка «Отправить» («"»"»); поле пустое — «ГС»
+        (микрофон) либо «Кружок» (камера) по _send_mic_mode. Во время
+        записи лицо не трогаем — там счётчик секунд."""
+        btn = getattr(self, "send_btn", None)
+        if (btn is None or getattr(self, "_vm_rec", None) is not None
+                or getattr(self, "_vmv", None) is not None):
+            return
+        if self.msg_input.text.strip():
+            btn.text = "»"
+            _set_icon_a(btn, 0.0)
+            return
+        btn.text = ""
+        _set_icon_a(btn, 1.0)
+        kind = "cam" if getattr(self, "_send_mic_mode", False) \
+            else "mic"
+        if getattr(btn, "_icon_kind", None) != kind:
+            btn._icon_kind = kind
+            red = getattr(btn, "_icon_redraw", None)
+            if red is not None:
+                red()
+
+    def _send_btn_press(self):
+        """v3.5.26: вернулись к hold-режиму. press планирует
+        _mic_hold_fire через 0.35 с: держат — зажатие срабатывает
+        (запись ГС или кружка), короткий тап обрабатывается в
+        on_release как переключение лица."""
+        self._mic_held = False
+        ev = getattr(self, "_mic_press_ev", None)
+        if ev is not None:
+            ev.cancel()
+        self._mic_press_ev = Clock.schedule_once(
+            self._mic_hold_fire, 0.35)
+
+    def _mic_hold_fire(self, dt):
+        """v3.5.26: кнопку держат дольше 0.35 с — начинаем запись.
+        Лицо «ГС» — запись голосового, лицо «Кружок» — запись видео
+        с камеры."""
+        self._mic_press_ev = None
+        if (getattr(self, "_vm_rec", None) is not None
+                or getattr(self, "_vmv", None) is not None):
+            return
+        if self.msg_input.text.strip():
+            return
+        self._mic_held = True
+        if getattr(self, "_send_mic_mode", False):
+            self._vmv_start()
+        else:
+            self._vm_from_send = True
+            self.start_voice_rec()
+            if getattr(self, "_vm_rec", None) is None:
+                # старт не состоялся (пир офлайн и т.п.) — не портим
+                # маршрутизацию
+                self._vm_from_send = False
+
+    def _send_btn_release(self):
+        """v3.5.26: hold + переключение. Держали — отпустили: стоп
+        записи (ГС или кружок) и отправка. Короткий тап при пустом
+        поле — смена лица «ГС» <-> «Кружок». В поле текст — отправка
+        сообщения."""
+        ev = getattr(self, "_mic_press_ev", None)
+        if ev is not None:
+            ev.cancel()
+        self._mic_press_ev = None
+        if getattr(self, "_vm_rec", None) is not None:
+            if getattr(self, "_vm_from_send", False):
+                # отпустили — стоп записи и отправка голосового
+                self.stop_voice_rec()
+            # запись не с adaptive-кнопки — её не трогаем
+            return
+        if getattr(self, "_vmv", None) is not None:
+            # отпустили «Кружок» — стоп записи и отправка GIF
+            self._vmv_stop_send()
+            return
+        if self._mic_held:
+            self._mic_held = False
+            return
+        if self.msg_input.text.strip():
+            self.try_send()
+            return
+        # короткий тап при пустом поле — переключаем лицо ГС <-> Кружок
+        self._send_mic_mode = not getattr(self, "_send_mic_mode", False)
+        self._update_send_face()
+
+    # ------------------------------------------------ v2.7.0: ГС
+
+    def start_voice_rec(self, *a):
+        """Зажали кнопку ГС — пошла запись (отпустили — стоп и отправка)."""
+        if getattr(self, "_vm_rec", None) is not None:
+            return
+        key = self.active_key
+        sess = self.backend.sessions.get(key) if key else None
+        if sess is None or not sess.online:
+            self.set_conn("Собеседник не подключён — ГС не записать", "warn")
+            return
+        st = {"stop": False, "pcm": b"", "dur": 0.0, "err": "",
+              "key": key, "t0": time.time(), "thr": None}
+        thr = threading.Thread(target=vm_record_worker, args=(st,),
+                               name="hy-vm-record", daemon=True)
+        st["thr"] = thr
+        self._vm_rec = st
+        thr.start()
+        ind = self._vm_ind_btn()
+        if ind is not None:
+            ind.text = "||"
+            _set_icon_a(ind, 0.0)
+        self._vm_tick_ev = Clock.schedule_interval(self._vm_tick, 0.3)
+        self._live_pulse("rec")
+
+    def _vm_tick(self, dt):
+        st = getattr(self, "_vm_rec", None)
+        if st is None:
+            return
+        btn = self._vm_ind_btn()
+        if btn is not None:
+            btn.text = "%d c" % int(time.time() - st["t0"])
+
+    def stop_voice_rec(self, *a):
+        """Отпустили кнопку — стоп записи и отправка."""
+        st = getattr(self, "_vm_rec", None)
+        if st is None:
+            return
+        self._vm_rec = None
+        self._live_stop()
+        ev = getattr(self, "_vm_tick_ev", None)
+        if ev is not None:
+            ev.cancel()
+        btn = self._vm_ind_btn()
+        if btn is not None:
+            btn.text = ""
+            _set_icon_a(btn, 1.0)
+        self._vm_from_send = False
+        self._update_send_face()
+        st["stop"] = True
+        thr = st.get("thr")
+        if thr is not None:
+            thr.join(timeout=2.0)
+        pcm = st.get("pcm") or b""
+        dur = st.get("dur") or (time.time() - st["t0"])
+        if st.get("err"):
+            self.set_conn(st["err"], "bad")
+            return
+        if not pcm or dur < VM_MIN_SEC:
+            self.set_conn("Слишком коротко — ГС не отправлено", "warn")
+            return
+        # DSP как в звонке: чистим гул, выравниваем громкость, мягкий клип
+        try:
+            pcm = HighPassFilter(rate=VM_RATE, cutoff=80.0).process(pcm)
+            pcm = AGC().process(pcm)
+            pcm = soft_clip(pcm)
+        except Exception:
+            pass
+        self.backend.send_voice_msg(st["key"], pcm, dur)
+
+    # ------------------------------------------------ v3.5.26: кружок
+
+    def _vmv_start(self):
+        """Зажали «Кружок» — пишем видео с камеры (JPEG-кадры, до 15 с)."""
+        if getattr(self, "_vmv", None) is not None:
+            return
+        if getattr(self, "call", None) is not None:
+            self.set_conn("Камера занята звонком — кружок не записать",
+                          "warn")
+            return
+        key = self.active_key
+        sess = self.backend.sessions.get(key) if key else None
+        if sess is None or not sess.online:
+            self.set_conn("Собеседник не подключён — кружок не записать",
+                          "warn")
+            return
+        st = {"stop": False, "jpeg": [], "err": "", "t0": time.time(),
+              "key": key, "thr": None}
+        thr = threading.Thread(target=self._vmv_worker, args=(st,),
+                               name="hy-vmv-rec", daemon=True)
+        st["thr"] = thr
+        self._vmv = st
+        thr.start()
+        # v3.5.30: параллельная запись звука кружка с микрофона — потом
+        # дописываем в файл GIF как хвост HYA1+wav
+        st_a = {"stop": False, "pcm": b"", "dur": 0.0, "err": "",
+                "key": key, "t0": time.time(), "thr": None}
+        thr_a = threading.Thread(target=vm_record_worker, args=(st_a,),
+                                 name="hy-vmv-aud", daemon=True)
+        st_a["thr"] = thr_a
+        self._vmv_aud = st_a
+        thr_a.start()
+        btn = getattr(self, "send_btn", None)
+        if btn is not None:
+            btn.text = "||"
+            _set_icon_a(btn, 0.0)
+        self._vmv_ev = Clock.schedule_interval(self._vmv_tick, 0.3)
+
+    def _vmv_tick(self, dt):
+        st = getattr(self, "_vmv", None)
+        if st is None:
+            return
+        btn = getattr(self, "send_btn", None)
+        if btn is not None:
+            btn.text = "%d c" % int(time.time() - st["t0"])
+        if time.time() - st["t0"] >= VMV_MAX_SEC:
+            # лимит 15 с — сами останавливаемся и отправляем
+            self._vmv_stop_send()
+
+    def _vmv_worker(self, st):
+        """Поток записи кружка: кадры JPEG с камеры в st["jpeg"] (10 к/с,
+        JPEG q70, лимит VMV_MAX_FRAMES/VMV_MAX_SEC)."""
+        cam = None
+        try:
+            pf = ""
+            try:
+                from kivy.utils import platform as _pf
+                pf = _pf or ""
+            except Exception:
+                pass
+            grab = None
+            if pf == "android":
+                cam, grab = _vmv_cam_open_android()
+            else:
+                try:
+                    import cv2
+                except Exception:
+                    st["err"] = "cv2 недоступен — кружок не записать"
+                    return
+                for be in (cv2.CAP_DSHOW, cv2.CAP_MSMF, cv2.CAP_ANY):
+                    try:
+                        cam = cv2.VideoCapture(be)
+                    except Exception:
+                        cam = None
+                    if cam is not None and cam.isOpened():
+                        break
+                    cam = None
+                if cam is None:
+                    st["err"] = "Камера недоступна — кружок не записать"
+                    return
+                try:
+                    cam.set(cv2.CAP_PROP_FRAME_WIDTH, VID_W)
+                    cam.set(cv2.CAP_PROP_FRAME_HEIGHT, VID_H)
+                except Exception:
+                    pass
+
+                def grab():
+                    ok, fr = cam.read()
+                    if not ok:
+                        return None
+                    try:
+                        return cv2.imencode(
+                            ".jpg", fr,
+                            [int(cv2.IMWRITE_JPEG_QUALITY), 70])[1].tobytes()
+                    except Exception:
+                        return None
+            n = 0
+            t0 = time.time()
+            while (not st["stop"] and n < VMV_MAX_FRAMES
+                   and time.time() - t0 < VMV_MAX_SEC + 1.0):
+                data = None
+                try:
+                    data = grab()
+                except Exception:
+                    data = None
+                if data and len(data) > 100:
+                    st["jpeg"].append(data)
+                    n += 1
+                time.sleep(0.1)
+        except Exception:
+            st["err"] = "Камера недоступна — кружок не записать"
+        finally:
+            if cam is not None:
+                try:
+                    cam.release()
+                except Exception:
+                    pass
+
+    def _vmv_stop_send(self):
+        """Отпустили «Кружок» — стоп записи и отправка GIF как файла."""
+        st = getattr(self, "_vmv", None)
+        if st is None:
+            return
+        self._vmv = None
+        ev = getattr(self, "_vmv_ev", None)
+        if ev is not None:
+            ev.cancel()
+        self._vmv_ev = None
+        btn = getattr(self, "send_btn", None)
+        if btn is not None:
+            btn.text = ""
+            _set_icon_a(btn, 1.0)
+        self._update_send_face()
+        st["stop"] = True
+        thr = st.get("thr")
+        # v3.5.30: стоп параллельной записи звука кружка
+        pcm_a = b""
+        st_a = getattr(self, "_vmv_aud", None)
+        self._vmv_aud = None
+        if st_a is not None:
+            st_a["stop"] = True
+            thr_a = st_a.get("thr")
+            if thr_a is not None:
+                thr_a.join(timeout=2.0)
+            if not st_a.get("err"):
+                pcm_a = st_a.get("pcm") or b""
+
+        def _fin():
+            if thr is not None:
+                thr.join(timeout=3.0)
+            if st.get("err"):
+                Clock.schedule_once(
+                    lambda *a: self.set_conn(st["err"], "bad"), 0)
+                return
+            jpegs = st.get("jpeg") or []
+            dur = time.time() - st["t0"]
+            if len(jpegs) < 2 or dur < VM_MIN_SEC:
+                Clock.schedule_once(
+                    lambda *a: self.set_conn(
+                        "Слишком коротко — кружок не отправлен", "warn"), 0)
+                return
+            base = os.path.join(FILE_DIR, "circle_%d" % int(time.time()))
+            out = vmv_build_gif(jpegs, base)
+            if out is None:
+                Clock.schedule_once(
+                    lambda *a: self.set_conn(
+                        "Не удалось собрать кружок", "warn"), 0)
+                return
+            circle_attach_audio(out, pcm_a)   # v3.5.30: звук кружка
+            Clock.schedule_once(
+                lambda *a: self._vmv_offer(st["key"], out), 0)
+
+        threading.Thread(target=_fin, name="hy-vmv-fin",
+                         daemon=True).start()
+
+    def _vmv_offer(self, key, path):
+        """Отправляем готовый GIF-кружок как файл (дальше — как обычный
+        файл: фото-карточка в чате, тап — фуллскрин)."""
+        try:
+            self.backend.offer_file(key, path)
+            self.set_conn("Кружок отправлен", "ok")
+        except Exception:
+            traceback.print_exc()
+            self.set_conn("Кружок не отправлен", "bad")
+
+    def play_voice_msg(self, ts, speed=1.0, pos=0.0):
+        """Играем ГС с диска (speed 1x/1.5x/2x, старт с pos 0..1).
+        Возвращает True, если воспроизведение начато."""
+        prev = getattr(self, "_vm_play", None)
+        if prev is not None:
+            prev["st"]["stop"] = True
+            thr = prev.get("thr")
+            if thr is not None:
+                thr.join(timeout=1.0)
+            self._vm_play = None
+        data = vm_read_wav(ts)
+        if not data:
+            self.set_conn("Файл ГС не найден на этом устройстве", "warn")
+            return False
+        st = {"stop": False, "data": data, "err": "", "pos": 0.0, "thr": None,
+              "speed": max(1.0, min(2.0, float(speed or 1.0))),
+              "pos0": max(0.0, min(1.0, float(pos or 0.0))), "seek": None}
+
+        # v3.1.7: ошибки воспроизведения больше не молчат — показываем статус
+        def _run():
+            vm_play_worker(st)
+            if st.get("err"):
+                Clock.schedule_once(
+                    lambda dt: self.set_conn(st["err"], "warn"), 0)
+
+        thr = threading.Thread(target=_run, name="hy-vm-play", daemon=True)
+        st["thr"] = thr
+        self._vm_play = {"ts": ts, "st": st, "thr": thr}
+        thr.start()
+        return True
+
+    def stop_voice_play(self):
+        """Остановить текущее воспроизведение ГС (если играет)."""
+        prev = getattr(self, "_vm_play", None)
+        if prev is None:
+            return False
+        prev["st"]["stop"] = True
+        thr = prev.get("thr")
+        if thr is not None:
+            thr.join(timeout=1.0)
+        self._vm_play = None
+        return True
+
+    # ------------------------------------------------ v3.2.4: файлы
+
+    def open_file_picker(self):
+        """Выбор файла для отправки (ПК: диски/домашняя; Android: Download)."""
+        if self.modal_open:
+            return
+        key = self.active_key
+        sess = self.backend.sessions.get(key) if key else None
+        if sess is None or not sess.online:
+            self.set_conn("Собеседник не подключён — файл не отправить",
+                          "warn")
+            return
+        self._live_pulse("file")
+        start = os.path.expanduser("~")
+        for cand in (os.path.expanduser("~/Downloads"),
+                     "/storage/emulated/0/Download",
+                     "/storage/emulated/0/DCIM/Camera",
+                     "/storage/emulated/0/Pictures",
+                     os.path.expanduser("~/Documents"),
+                     os.path.expanduser("~")):
+            if cand and os.path.isdir(cand):
+                start = cand
+                break
+        try:
+            from kivy.uix.filechooser import FileChooserListView
+        except Exception:
+            self.set_conn("Не удалось открыть выбор файлов", "bad")
+            return
+        fc = FileChooserListView(path=start, size_hint=(1, None),
+                                 height=dp(300))
+
+        def _go(p):
+            try:
+                if p and os.path.isdir(p):
+                    fc.path = p
+            except Exception:
+                pass
+
+        nav = BoxLayout(size_hint=(None, 1), spacing=dp(6))
+        nav.bind(minimum_width=nav.setter("width"))
+        hnav = ScrollView(size_hint=(1, None), height=dp(36),
+                          do_scroll_y=False, bar_width=dp(2))
+        hnav.add_widget(nav)
+        nav.add_widget(self._nav_btn("Вверх", GRAY_BTN, lambda i: _go(
+            os.path.dirname(os.path.normpath(str(fc.path))))))
+        nav.add_widget(self._nav_btn("Дом", GRAY_BTN,
+                                     lambda i: _go(os.path.expanduser("~"))))
+        places = []
+        try:
+            if hasattr(os, "listdrives"):
+                places = [d for d in os.listdrives() if os.path.isdir(d)]
+        except Exception:
+            places = []
+        if not places and not is_phone():
+            places = [chr(c) + ":\\" for c in range(65, 91)
+                      if os.path.isdir(chr(c) + ":\\")]
+        if not places:
+            places = [d for d in ("/storage/emulated/0/Download",
+                                  "/storage/emulated/0/DCIM/Camera",
+                                  "/storage/emulated/0/Pictures")
+                      if os.path.isdir(d)]
+        for dr in places:
+            short = dr.rstrip("/\\")
+            label = short if (len(short) == 2 and short[1] == ":") \
+                else (os.path.basename(short) or short)
+            nav.add_widget(self._nav_btn(label, FIELD,
+                                         lambda i, q=dr: _go(q)))
+        row = BoxLayout(size_hint_y=None, height=dp(48), spacing=dp(8))
+        row.add_widget(self._modal_btn("Выбрать", ACCENT_BTN,
+                                       lambda i: self._file_confirm(fc)))
+        row.add_widget(self._modal_btn("Закрыть", GRAY_BTN,
+                                       lambda i: self.close_modal()))
+        self._show_modal("Отправить файл", [hnav, fc, row])
+
+    def _file_confirm(self, fc):
+        """Подтверждение: имя, вес, расширение -> Отправить/Отмена."""
+        sel = list(getattr(fc, "selection", []) or [])
+        if not sel:
+            self.set_conn("Файл не выбран", "warn")
+            return
+        path = sel[0]
+        if not os.path.isfile(path):
+            self.set_conn("Это папка, а не файл", "warn")
+            return
+        size = os.path.getsize(path)
+        if size > FILE_MAX:
+            self.set_conn("Файл больше %s — не отправить"
+                          % human_size(FILE_MAX), "warn")
+            return
+        name = os.path.basename(path)
+        ext = os.path.splitext(name)[1].lower().lstrip(".") or "без расш."
+        info = status_label()
+        info.color = TXT
+        info.text = ("[b][color=" + FG + "]" + esc(name) + "[/color][/b]\n"
+                     "Размер: " + human_size(size) + "   ·   Тип: " + ext)
+        row = BoxLayout(size_hint_y=None, height=dp(48), spacing=dp(8))
+        row.add_widget(self._modal_btn("Отправить", ACCENT_BTN,
+                                       lambda i: self._file_send(path)))
+        row.add_widget(self._modal_btn("Отмена", GRAY_BTN,
+                                       lambda i: self.close_modal()))
+        self._show_modal("Отправить файл?", [info, row])
+
+    def _file_send(self, path):
+        self.close_modal()
+        self.backend.offer_file(self.active_key, path)
+
+    def _on_dropfile(self, win, path):
+        """v3.5.2: файл перетащили из проводника на окно — отправляем в
+        активный чат. Только ПК (on_dropfile на Android не приходит)."""
+        try:
+            if isinstance(path, (bytes, bytearray)):
+                path = os.fsdecode(bytes(path))
+            path = str(path).strip()
+        except Exception:
+            return
+        if not path or self.call_open or self.modal_open:
+            return
+        if not self.active_key:
+            self.set_conn("Сначала откройте чат", "warn")
+            return
+        if not os.path.isfile(path):
+            self.set_conn("Это папка, а не файл", "warn")
+            return
+        try:
+            size = os.path.getsize(path)
+        except Exception:
+            return
+        if size > FILE_MAX:
+            self.set_conn("Файл больше %s — не отправить"
+                          % human_size(FILE_MAX), "warn")
+            return
+        try:
+            self.backend.offer_file(self.active_key, path)
+        except Exception as e:
+            traceback.print_exc()
+            self.set_conn("Не удалось отправить: " + repr(e)[:70], "bad")
+            return
+        self.set_conn("Отправка: " + os.path.basename(path), "ok")
+
+    def file_btn_tap(self, ts, mine):
+        """Кнопка в файловом пузыре: активная передача — отмена, иначе открыть."""
+        be = self.backend
+        fid = file_fid(ts)
+        st = be.file_tx.get(fid) or be.file_rx.get(fid)
+        if st is not None and st.get("state") in ("wait", "tx", "sent", "rx"):
+            be.file_cancel(fid)
+            return
+        # v3.5.33: упавшая/отменённая передача — «Повторить» (тот же fid:
+        # приёмник продолжит с того, что уже скачал)
+        if (mine and st is not None
+                and st.get("state") in ("fail", "cancel", "reject")
+                and be.retry_file(fid)):
+            self.set_conn("Повторная отправка файла…", "")
+            return
+        self.open_file_view(ts)
+
+    def open_file_view(self, ts):
+        path, name = self._file_meta_for(ts)
+        if not path or not os.path.exists(path):
+            self.set_conn("Файл не найден на этом устройстве", "warn")
+            return
+        ext = os.path.splitext(name)[1].lower()
+        if ext in FILE_IMG_EXT:
+            self._show_image_viewer(path, name)
+        elif ext in FILE_MEDIA_EXT:
+            self._show_media_player(path, name, ext)
+        else:
+            self._file_open_external(path, name, ext)
+
+    def _file_meta_for(self, ts):
+        """Путь и имя файла по ts строки (в т.ч. после перезапуска)."""
+        be = self.backend
+        fid = file_fid(ts)
+        st = be.file_tx.get(fid) or be.file_rx.get(fid)
+        if st is not None:
+            if "path" in st:
+                return st["path"], st["name"]
+            return file_final_path(st["ts"], st["name"]), st["name"]
+        for sess in be.sessions.values():
+            sess.ensure_loaded()
+            for row in sess.messages:
+                if (len(row) > 3 and abs(_row_ts(row) - ts) < 0.002
+                        and str(row[0]).startswith(FILE_PREFIX)):
+                    name = file_parse(row[0])[0]
+                    if not name:
+                        return "", ""
+                    if row[1]:
+                        sent = load_json(FILE_SENT_PATH, {}).get(str(fid), "")
+                        return sent, name
+                    return file_final_path(ts, name), name
+        return "", ""
+
+    def _show_image_viewer(self, path, name):
+        """Просмотр картинки внутри чата (модальное окно)."""
+        # v3.5.29: GIF не отдаём Kivy-загрузчику (модалка Img(source=gif) —
+        # белый экран + [ERROR] [Image] Error loading *.gif в логе) — сразу
+        # фуллскрин с нашим GIF-плеером
+        if str(path).lower().endswith(".gif"):
+            self.close_modal()
+            self._img_open_full(path)
+            return
+        try:
+            from kivy.uix.image import Image as Img
+            img = Img(source=path, fit_mode="contain", size_hint=(1, None),
+                      height=dp(300))
+        except Exception:
+            self.set_conn("Не удалось открыть изображение", "bad")
+            return
+        row = BoxLayout(size_hint_y=None, height=dp(48), spacing=dp(8))
+        row.add_widget(self._modal_btn("Закрыть", GRAY_BTN,
+                                       lambda i: self.close_modal()))
+        self._show_modal(name[:40], [img, row])
+
+    def _show_media_player(self, path, name, ext):
+        """v3.4.16: встроенный плеер видео/аудио прямо в чате.
+        Нет видеопровайдера (ffpyplayer не установлен) — системное открытие.
+        v3.5.35: аудио (mp3/m4a/...) выделено в свой плеер _show_audio_player —
+        Kivy VideoPlayer для аудио-only файлов не работает вообще (см. там)."""
+        if ext in FILE_AUD_EXT:
+            self._show_audio_player(path, name, ext)
+            return
+        try:
+            if not _VIDEO_OK:
+                raise ImportError("no video provider (ffpyplayer)")
+            from kivy.uix.videoplayer import VideoPlayer
+            vp = VideoPlayer(source=path, state="play",
+                             size_hint=(1, None),
+                             height=dp(120) if ext in FILE_AUD_EXT else dp(280))
+        except Exception:
+            self._file_open_external(path, name, ext)
+            return
+        row = BoxLayout(size_hint_y=None, height=dp(48), spacing=dp(8))
+        row.add_widget(self._modal_btn("Открыть системно", GRAY_BTN,
+                                       lambda i: (self._media_stop(vp),
+                                                  self.close_modal(),
+                                                  self._file_open_external(
+                                                      path, name, ext))))
+        row.add_widget(self._modal_btn("Закрыть", ACCENT_BTN,
+                                       lambda i: (self._media_stop(vp),
+                                                  self.close_modal())))
+        self._show_modal(name[:40], [vp, row])
+
+    def _audio_stop(self):
+        """v3.5.35: остановить встроенный аудио-плеер — снять тик Clock и
+        закрыть декодер ffpyplayer. Вызывается из close_modal и по eof."""
+        ev = getattr(self, "_audio_ev", None)
+        if ev is not None:
+            try:
+                ev.cancel()
+            except Exception:
+                pass
+            self._audio_ev = None
+        pl = getattr(self, "_audio_pl", None)
+        if pl is not None:
+            self._audio_pl = None
+            try:
+                pl.set_pause(True)
+            except Exception:
+                pass
+            try:
+                pl.close_player()
+            except Exception:
+                pass
+
+    def _show_audio_player(self, path, name, ext):
+        """v3.5.35: встроенный аудио-плеер (mp3/m4a/aac/ogg/flac/wav) на
+        ffpyplayer MediaPlayer. Kivy VideoPlayer для аудио-only файлов сломан:
+        видеопотока нет, texture никогда не байндится, _play_started не
+        срабатывает, и в контейнере навсегда остаётся VideoPlayerPreview,
+        который грузит mp3 как картинку ([ERROR] [Image] Error loading ...mp3).
+        Плеер: кнопка пауза/плей, перемотка слайдером, время «1:23 / 3:45»,
+        конец трека — авто-стоп. Нет ffpyplayer — системное открытие."""
+        try:
+            if not _VIDEO_OK:
+                raise ImportError("no ffpyplayer")
+            from ffpyplayer.player import MediaPlayer
+        except Exception:
+            self._file_open_external(path, name, ext)
+            return
+        self._audio_stop()  # прежний трек ещё играет — гасим
+        try:
+            pl = MediaPlayer(path, ff_opts={"paused": False})
+        except Exception:
+            self._file_open_external(path, name, ext)
+            return
+        dur = 0.0
+        try:
+            dur = float(pl.get_metadata().get("duration") or 0.0)
+        except Exception:
+            dur = 0.0
+
+        lbl = Label(markup=True, text="0:00 / " + vm_sec_dur(dur),
+                    halign="center", valign="middle",
+                    color=TXT_MUTED, font_size=dp(13),
+                    size_hint=(1, None), height=dp(24))
+        lbl.bind(width=lambda i, w: setattr(i, "text_size", (w, None)))
+        btn = RoundButton(text="II", fill=ACCENT_BTN, size_hint=(None, None),
+                          size=(dp(46), dp(40)), radius=12, font_size=dp(16),
+                          color=_btn_text(ACCENT_BTN))
+        sld = Slider(min=0, max=max(dur, 0.1), value=0,
+                     size_hint=(1, None), height=dp(28))
+        srow = BoxLayout(size_hint=(1, None), height=dp(40), spacing=dp(8))
+        srow.add_widget(btn)
+        srow.add_widget(sld)
+        state = {"pause": False, "drag": False, "prog": False}
+
+        def _time_txt(p):
+            return vm_sec_dur(p) + " / " + vm_sec_dur(dur)
+
+        def _toggle(i):
+            pl2 = self._audio_pl
+            if pl2 is None:
+                return
+            state["pause"] = not state["pause"]
+            try:
+                pl2.set_pause(state["pause"])
+            except Exception:
+                pass
+            btn.text = ">" if state["pause"] else "II"
+
+        def _drag(i, v):
+            # превью времени при перетаскивании (prog — значение выставил тик)
+            if state["prog"] or not state["drag"]:
+                return
+            lbl.text = _time_txt(v)
+
+        def _seek_now():
+            pl2 = self._audio_pl
+            if pl2 is not None:
+                try:
+                    pl2.seek(float(sld.value), relative=False, backward=True,
+                             accurate=True)
+                except Exception:
+                    pass
+                lbl.text = _time_txt(sld.value)
+
+        def _down(i, touch):
+            if sld.collide_point(*touch.pos):
+                state["drag"] = True
+
+        def _up(i, touch):
+            if not state["drag"]:
+                return
+            state["drag"] = False
+            if sld.collide_point(*touch.pos):
+                _seek_now()
+
+        def _tick(dt):
+            pl2 = self._audio_pl
+            if pl2 is None:
+                self._audio_ev = None
+                return False  # плеер закрыт — тик больше не нужен
+            try:
+                fr, val = pl2.get_frame()
+            except Exception:
+                return True
+            if val == "eof":
+                self._audio_stop()
+                btn.text = ">"
+                state["pause"] = False
+                state["prog"] = True
+                sld.value = 0
+                state["prog"] = False
+                lbl.text = _time_txt(0.0)
+                return False
+            if val == "paused":
+                return True
+            try:
+                p = float(pl2.get_pts())
+            except Exception:
+                p = 0.0
+            if dur > 0 and p > dur:
+                p = dur
+            state["prog"] = True
+            sld.value = p
+            state["prog"] = False
+            lbl.text = _time_txt(p)
+
+        btn.bind(on_release=_toggle)
+        sld.bind(value=_drag, on_touch_down=_down, on_touch_up=_up)
+
+        row = BoxLayout(size_hint_y=None, height=dp(48), spacing=dp(8))
+        row.add_widget(self._modal_btn("Открыть системно", GRAY_BTN,
+                                       lambda i: (self.close_modal(),
+                                                  self._file_open_external(
+                                                      path, name, ext))))
+        row.add_widget(self._modal_btn("Закрыть", ACCENT_BTN,
+                                       lambda i: self.close_modal()))
+        self._show_modal(name[:40], [srow, lbl, row])
+        # тик запускаем ПОСЛЕ _show_modal: тот вызывает close_modal(), который
+        # гасит _audio_pl — иначе свежий плеер был бы убит сразу же
+        self._audio_pl = pl
+        self._audio_ev = Clock.schedule_interval(_tick, 0.1)
+
+    def _media_stop(self, vp):
+        """Остановить воспроизведение и отпустить декодер/текстуру."""
+        try:
+            vp.state = "stop"
+            v = getattr(vp, "_video", None)
+            if v is not None:
+                v.unload()
+        except Exception:
+            pass
+
+    def _file_open_external(self, path, name, ext):
+        """Видео/документы: системный плеер/просмотрщик; иначе путь."""
+        opened = False
+        android = False
+        try:
+            from jnius import autoclass
+            android = True
+        except Exception:
+            android = False
+        if not android:
+            # ПК: системное открытие средствами ОС. Раньше ветка выбиралась
+            # по is_phone() (размер окна) — в узком окне на ПК код пытался
+            # открыть файл через pyjnius и всегда падал.
+            try:
+                if hasattr(os, "startfile"):
+                    try:
+                        os.startfile(path)  # Windows
+                        opened = True
+                    except Exception:
+                        pass   # нет ассоциации — попробуем браузер ниже
+                if not opened:
+                    import subprocess
+                    subprocess.Popen(["xdg-open", path])
+                    opened = True
+            except Exception:
+                opened = False
+            if not opened:
+                try:
+                    import webbrowser
+                    webbrowser.open("file:///" + path.replace("\\", "/"))
+                    opened = True
+                except Exception:
+                    opened = False
+        else:
+            # Android: Intent ACTION_VIEW.
+            try:
+                # Android 7+ (API 24) кидает FileUriExposedException на file://
+                # Intent — без этого звонок просмотрщика валит приложение.
+                BuildV = autoclass("android.os.Build$VERSION")
+                if int(BuildV.SDK_INT) >= 24:
+                    StrictMode = autoclass("android.os.StrictMode")
+                    VmPolicy = autoclass("android.os.StrictMode$VmPolicy")
+                    StrictMode.setVmPolicy(VmPolicy.LAX)
+                Intent = autoclass("android.content.Intent")
+                Uri = autoclass("android.net.Uri")
+                it = Intent(Intent.ACTION_VIEW)
+                it.setDataAndType(Uri.parse("file://" + path),
+                                  FILE_MIME.get(ext, "*/*"))
+                # FLAG_ACTIVITY_NEW_TASK | FLAG_GRANT_READ_URI_PERMISSION
+                it.addFlags(0x10000001)
+                autoclass("org.kivy.android.PythonActivity") \
+                    .mActivity.startActivity(it)
+                opened = True
+            except Exception:
+                opened = False
+        if opened:
+            self.close_modal()
+            self.set_conn("Открываю: " + name, "ok")
+            return
+        from kivy.core.clipboard import Clipboard
+        info = status_label()
+        info.color = TXT
+        info.text = ("[color=" + TXT_MUTED_HEX + "]Открыть системным средством "
+                     "не удалось. Файл сохранён:[/color]\n"
+                     "[color=" + FG + "]" + esc(short_path(path)) + "[/color]")
+
+        def _copy(i):
+            Clipboard.copy(path)
+            self.set_conn("Путь скопирован", "ok")
+
+        row = BoxLayout(size_hint_y=None, height=dp(48), spacing=dp(8))
+        row.add_widget(self._modal_btn("Скопировать путь", ACCENT_BTN, _copy))
+        row.add_widget(self._modal_btn("Закрыть", GRAY_BTN,
+                                       lambda i: self.close_modal()))
+        self._show_modal("Файл получен", [info, row])
+
+# ----------------------------------------------------------------------
+# UI: выдвижная панель
+# ----------------------------------------------------------------------

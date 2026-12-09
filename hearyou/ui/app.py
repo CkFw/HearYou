@@ -1,3 +1,490 @@
+# -*- coding: utf-8 -*-
+# HEARYOU — приложение: экраны, цикл событий, состояние UI.
+
+
+class HearyouApp(RegScreenMixin, ChatScreenMixin, DrawerMixin, ChatViewMixin,
+                 ComposeMixin, ModalMixin, CallUiMixin, EventsMixin, App):
+    def build(self):
+        # v3.0.1: версия всегда видна в заголовке окна (защита от запуска старой копии)
+        try:
+            self.title = "HEARYOU v" + VERSION
+        except Exception:
+            pass
+        Window.clearcolor = BG
+        try:
+            Window.softinput_mode = "below_target"
+        except Exception:
+            pass
+        Window.bind(on_keyboard=self._on_back_key)
+        # v3.5.32: Android — уведомление «работает в фоне» с кнопкой СТОП
+        try:
+            _bg_notify_start()
+        except Exception:
+            traceback.print_exc()
+        # v2.8.1: на ПК не даём сжать окно в неюзабельное состояние
+        if not is_phone():
+            try:
+                Window.minimum_width = dp(380)
+                Window.minimum_height = dp(520)
+            except Exception:
+                pass
+            # v3.5.2: перетаскивание файла из проводника прямо в чат
+            try:
+                Window.bind(on_dropfile=self._on_dropfile)
+            except Exception:
+                traceback.print_exc()
+
+        # v3.1.0: своё фото-аватар из кэша
+        try:
+            self._load_my_avatar()
+        except Exception:
+            self._my_avatar = None
+        self.my_id = ""
+        self.my_port = 0
+        self.my_addr = ""
+        self.ready_since = 0.0
+        self.check_seq = 0
+        self.nick_ev = None
+        self._nick_state = None
+        self.active_key = None
+        self._chat_page_open = False
+        self.modal_open = False
+        self.modal_status = None
+        self._modal_widgets = []
+        self.menu_key = None
+        self.call_open = False
+        self._call_widgets = []
+        self._call_timer_ev = None
+        self._call_close_ev = None
+        self._call_ui_watch = None
+        self._mute_btn = None
+        self._call_lvl = None
+        self._call_lvl_col = None
+        self._call_lvl_bg = None
+        self._call_lvl_frac = 0.0
+        self._call_lvl_w = 0.0
+        self._spk_on = False
+        self._spk_btn = None
+
+        cfg = load_json(CONFIG_PATH, {})
+        if not isinstance(cfg.get("audio_devices"), dict):
+            cfg["audio_devices"] = {"in": -1, "out": -1}
+        # v3.5.1: тема + акцент ДО создания виджетов; clearcolor — заново
+        _apply_theme(str(cfg.get("theme") or "dark"),
+                     str(cfg.get("accent") or "Фиолетовый"))
+        try:
+            Window.clearcolor = BG
+        except Exception:
+            pass
+        _SDAudio.apply_settings(cfg)
+        # v3.5.0: трей + уведомления (только ПК/Windows; на Android — заглушки)
+        self._tray_icon = None
+        self._tray_quit = False
+        self._win_hidden = False
+        self._last_notify = 0.0
+        self._notif_count = 0
+        _nmode = str(cfg.get("notify_mode") or "both")
+        self._notify_mode = _nmode if _nmode in ("both", "nick", "count") \
+            else "both"
+        self._tray_minimize = bool(cfg.get("tray_minimize", True))
+        self._notify_sound = bool(cfg.get("notify_sound", True))
+        Window.bind(on_request_close=self._on_request_close)
+        # v3.5.7: сброс счётчика уведомлений, когда окно снова в фокусе
+        Window.bind(focus=self._on_win_focus)
+        if (_TRAY_OK and sys.platform == "win32" and not is_phone()
+                and self._tray_minimize):
+            try:
+                self._tray_start()
+            except Exception:
+                traceback.print_exc()
+        nick = str(cfg.get("nick") or "")
+        self._auto_login = (bool(NICK_RE.match(nick))
+                            and bool(cfg.get("auto_login", True)))
+
+        self.backend = Backend(self)
+        if self._auto_login:
+            # КРИТИЧНО: при автологине ник из конфига сразу в бэкенд.
+            # Без этого my_nick остаётся "" — ретранслятор «подключен»,
+            # но глухой: нет presence, нет подписки на want, E2E-ключ
+            # строится от пустого ника и пир не может расшифровать.
+            self.backend.my_nick = nick
+
+        from kivy.uix.screenmanager import Screen, ScreenManager
+        sm = ScreenManager()
+        self.sm = sm
+        reg = Screen(name="reg")
+        reg.add_widget(self.build_reg_screen())
+        sm.add_widget(reg)
+        chat = Screen(name="chat")
+        chat.add_widget(self.build_chat_screen())
+        sm.add_widget(chat)
+        sm.current = "chat" if self._auto_login else "reg"
+
+        Clock.schedule_interval(self._drain, 0.05)
+        Clock.schedule_interval(self._net_tick, 2.0)
+        self.backend.start()
+        return sm
+
+    def _drain(self, dt):
+        self.backend.drain(dt)
+
+    def _on_back_key(self, win, keycode, *rest):
+        # v2.3.0: «Назад» на Android закрывает модалку/drawer, а не выходит
+        # из приложения; во время звонка не мешаем
+        if keycode not in (27, 1001):
+            return False
+        if self.call_open:
+            return False
+        # v2.9.0: телефон — «Назад» возвращает из переписки к списку чатов
+        if is_phone() and self._chat_page_open:
+            self.close_chat_page()
+            return True
+        # v3.0.0: профиль закрывается «Назад» раньше модалок
+        if getattr(self, "_prof_open", False):
+            self.close_profile_screen()
+            return True
+        if self.modal_open:
+            self.close_modal()
+            return True
+        # v2.8.1: на телефоне выход только двойным «Назад» — случайный тап
+        # по системной кнопке не выкидывает из приложения
+        if is_phone():
+            now = time.time()
+            if now - getattr(self, "_back_ts", 0.0) < 2.5:
+                from kivy.base import stopTouchApp
+                Clock.schedule_once(lambda dt: stopTouchApp(), 0)
+                return True
+            self._back_ts = now
+            self.set_conn("Нажми «Назад» ещё раз, чтобы выйти", "warn")
+            return True
+        return False
+
+    def on_stop(self):
+        self._tray_stop()
+        # v3.5.32: убрать фоновое уведомление Android при выходе
+        try:
+            _bg_notify_cancel()
+        except Exception:
+            pass
+        try:
+            self.backend.shutdown()
+        except Exception:
+            pass
+
+    # ------------------------- v3.5.0: трей + уведомления Windows
+
+    def _on_request_close(self, *args):
+        """ПК: крестик окна сворачивает в трей (если включено), а не закрывает.
+        Выход — через меню трея «Выход» или при выключенной опции."""
+        if self._tray_quit or not self._tray_minimize \
+                or not _TRAY_OK or sys.platform != "win32":
+            return False
+        try:
+            Window.hide()
+            self._win_hidden = True
+        except Exception:
+            traceback.print_exc()
+            return False
+        return True
+
+    def _tray_start(self):
+        if self._tray_icon is not None or not _TRAY_OK:
+            return
+        try:
+            menu = pystray.Menu(
+                pystray.MenuItem("Открыть", self._tray_restore,
+                                default=True),
+                pystray.MenuItem("Выход", self._tray_exit))
+            icon = pystray.Icon("HEARYOU", self._tray_image(),
+                                "HEARYOU v" + VERSION, menu)
+            icon.run_detached()
+            self._tray_icon = icon
+        except Exception:
+            traceback.print_exc()
+
+    def _tray_stop(self):
+        icon = getattr(self, "_tray_icon", None)
+        if icon is not None:
+            try:
+                icon.stop()
+            except Exception:
+                pass
+        self._tray_icon = None
+
+    def _tray_restore(self, *args):
+        def _show():
+            try:
+                Window.show()
+                self._win_hidden = False
+                self._notif_count = 0
+                self._tray_badge(0)
+            except Exception:
+                traceback.print_exc()
+        # v3.5.7: Clock.mainthread в Kivy не существует — schedule_once
+        # потокобезопасен и выполняет событие в главном потоке
+        Clock.schedule_once(lambda dt: _show(), 0)
+
+    def _popup_from_tray(self):
+        """v3.5.8: входящий звонок/файл — поднять окно из трея
+        (или мигнуть панелью задач, если окно просто без фокуса)."""
+        try:
+            if getattr(self, "_win_hidden", False):
+                Window.show()
+                self._win_hidden = False
+                self._notif_count = 0
+                self._tray_badge(0)
+            self._win_flash()
+        except Exception:
+            traceback.print_exc()
+
+    def _tray_exit(self, *args):
+        self._tray_quit = True
+        self._tray_stop()
+
+        def _quit(dt):
+            from kivy.base import stopTouchApp
+            stopTouchApp()
+        Clock.schedule_once(_quit, 0)
+
+    def _tray_image(self):
+        """Иконка трея: hearyou_icon.ico рядом с программой, иначе — рисуем
+        PIL'ом фирменный пузырь со звуковой волной (как в иконке exe)."""
+        from PIL import Image as PILImage, ImageDraw
+        try:
+            p = os.path.join(_SCRIPT_DIR, "hearyou_icon.ico")
+            if os.path.isfile(p):
+                return PILImage.open(p).resize((64, 64))
+        except Exception:
+            traceback.print_exc()
+        img = PILImage.new("RGBA", (64, 64), (0, 0, 0, 0))
+        d = ImageDraw.Draw(img)
+        d.rounded_rectangle([2, 2, 62, 62], radius=15, fill=(18, 20, 24, 255))
+        d.ellipse([6, 10, 58, 46], fill=(124, 107, 240, 255))
+        d.polygon([(14, 44), (14, 58), (30, 46)], fill=(124, 107, 240, 255))
+        for x, h in zip((20, 26, 32, 38, 44), (8, 14, 20, 14, 8)):
+            d.rounded_rectangle([x - 1, 28 - h // 2, x + 2, 28 + h // 2 + 1],
+                                radius=2, fill=(255, 255, 255, 255))
+        return img
+
+    def _notify_incoming(self, sess, text, file_name=None):
+        """Уведомление о входящем: только когда окно спрятано в трей или не
+        в фокусе (юзер занят другим приложением). Троттлинг 1.5 с."""
+        if not (getattr(self, "_win_hidden", False)
+                or not getattr(Window, "focus", True)):
+            return
+        # v3.5.7: счётчик новых сообщений до троттлинга — каждое
+        # сообщение попадает в бейдж иконки трея, сброс — при
+        # показе окна или возврате фокуса
+        self._notif_count = getattr(self, "_notif_count", 0) + 1
+        self._tray_badge(self._notif_count)
+        now = time.time()
+        if now - self._last_notify < 1.5:
+            return
+        self._last_notify = now
+        who = getattr(sess, "nick", None) or "HEARYOU"
+        if file_name:
+            preview = "Файл: " + str(file_name)
+        else:
+            preview = (text or "").replace("\n", " ").strip()[:140] \
+                or "Сообщение"
+        mode = getattr(self, "_notify_mode", "both")
+        if mode == "count":
+            title = "HEARYOU"
+            msg = "Новых сообщений: %d" % self._notif_count
+        elif mode == "nick":
+            title = who
+            msg = preview
+        else:
+            title = who
+            msg = ("Новых: %d — " % self._notif_count) + preview
+            if len(msg) > 180:
+                msg = msg[:180]
+        self._tray_notify(title, msg)
+        self._win_flash()
+        if self._notify_sound:
+            self._msg_beep()
+
+    def _tray_notify(self, title, msg):
+        icon = getattr(self, "_tray_icon", None)
+        if icon is None:
+            return
+        try:
+            icon.notify(msg, title)
+        except Exception:
+            traceback.print_exc()
+
+    def _tray_badge(self, n):
+        """v3.5.7: счётчик новых сообщений прямо на иконке в трее
+        (красный круг с числом); 0 — убрать бейдж."""
+        icon = getattr(self, "_tray_icon", None)
+        if icon is None or not _TRAY_OK:
+            return
+        try:
+            img = self._tray_image()
+            if n > 0:
+                from PIL import ImageDraw
+                d = ImageDraw.Draw(img)
+                d.ellipse([36, 0, 64, 28], fill=(229, 72, 84, 255),
+                          outline=(18, 20, 24, 255), width=3)
+                txt = str(n) if n < 100 else "99+"
+                f = None
+                try:
+                    from PIL import ImageFont
+                    f = ImageFont.load_default(16)
+                except Exception:
+                    try:
+                        from PIL import ImageFont
+                        f = ImageFont.load_default()
+                    except Exception:
+                        f = None
+                try:
+                    d.text((50, 14), txt, fill=(255, 255, 255, 255),
+                           font=f, anchor="mm")
+                except Exception:
+                    d.text((44, 6), txt, fill=(255, 255, 255, 255), font=f)
+            icon.icon = img
+        except Exception:
+            traceback.print_exc()
+
+    def _on_win_focus(self, win, focused):
+        if focused:
+            self._notif_count = 0
+            self._tray_badge(0)
+
+    def _msg_beep(self):
+        if not _SOUND_OK:
+            return
+        try:
+            winsound.MessageBeep()
+        except Exception:
+            pass
+
+    def _win_flash(self):
+        """Мигание кнопки на панели задач (FlashWindowEx) — привлекает
+        внимание, даже если тосты выключены системно."""
+        if sys.platform != "win32":
+            return
+        try:
+            import ctypes
+            user32 = ctypes.windll.user32
+            hwnd = user32.FindWindowW(None, "HEARYOU v" + VERSION)
+            if not hwnd:
+                return
+
+            class FLASHWINFO(ctypes.Structure):
+                _fields_ = [("cbSize", ctypes.c_uint),
+                            ("hwnd", ctypes.c_void_p),
+                            ("dwFlags", ctypes.c_uint),
+                            ("uCount", ctypes.c_uint),
+                            ("dwTimeout", ctypes.c_uint)]
+
+            info = FLASHWINFO(ctypes.sizeof(FLASHWINFO), hwnd,
+                              0x00000003 | 0x0000000C, 0, 0)
+            user32.FlashWindowEx(ctypes.byref(info))
+        except Exception:
+            pass
+
+# ------------------------------------------------------------------ ЗАПУСК
+
+# v3.5.32: ПК — один экземпляр программы (эксклюзивный файловый лок)
+_SINGLE_LOCK_PATH = os.path.join(DATA_HOME, "hearyou.lock")
+_SINGLE_LOCK_F = None
+
+
+def _single_instance_acquire():
+    """ПК: эксклюзивный лок hearyou.lock в DATA_HOME — если другой процесс
+    HEARYOU уже держит его, второй запуск завершается. Android пропускает
+    проверку (Pydroid держит один процесс, jnius там всегда есть). Лок
+    освобождается ОС автоматически при завершении процесса."""
+    global _SINGLE_LOCK_F
+    try:
+        import jnius  # noqa: F401 — есть только на Android
+        return True
+    except Exception:
+        pass
+    try:
+        f = os.fdopen(os.open(_SINGLE_LOCK_PATH,
+                              os.O_RDWR | os.O_CREAT, 0o644), "r+b")
+        if os.name == "nt":
+            import msvcrt
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        f.seek(0)
+        f.truncate()
+        f.write(str(os.getpid()).encode("ascii"))
+        f.flush()
+        _SINGLE_LOCK_F = f
+        return True
+    except Exception:
+        pid = ""
+        try:
+            with open(_SINGLE_LOCK_PATH, "rb") as fp:
+                pid = fp.read(16).decode("ascii", "ignore").strip()
+        except Exception:
+            pass
+        _single_instance_notify(pid)
+        return False
+
+
+def _single_instance_notify(pid):
+    """Второй запуск на ПК: поднимаем существующее окно и сообщаем."""
+    msg = ("HEARYOU уже запущен"
+           + (" (PID " + pid + ")" if pid else "")
+           + ".\nОкно в панели задач или в трее.")
+    print(msg)
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        user32 = ctypes.windll.user32
+        hwnd = user32.FindWindowW(None, "HEARYOU v" + VERSION)
+        if hwnd:
+            user32.ShowWindow(hwnd, 9)          # SW_RESTORE
+            user32.SetForegroundWindow(hwnd)
+    except Exception:
+        pass
+    try:
+        import ctypes
+        ctypes.windll.user32.MessageBoxW(
+            None, msg, "HEARYOU v" + VERSION, 0x00000040)  # MB_ICONINFORMATION
+    except Exception:
+        pass
 
 
 def main():
+    print("HEARYOU v" + VERSION + ": старт")
+
+    # v3.5.32: ПК — не даём запустить второй экземпляр
+    if not _single_instance_acquire():
+        raise SystemExit(0)
+
+    if IMPORT_ERROR:
+        # v2.6.1: librats ставится не везде (на Android готовых сборок нет) —
+        # НЕ завершаемся: работаем в MQTT-режиме (чаты/звонки через релей).
+        print("librats недоступен — режим ретранслятора (MQTT):", IMPORT_ERROR)
+        try:
+            with open(os.path.join(DATA_HOME, "hearyou_error.txt"),
+                      "w", encoding="utf-8") as fp:
+                fp.write("librats недоступен (режим ретранслятора): "
+                         + IMPORT_ERROR)
+        except Exception:
+            pass
+
+    try:
+        HearyouApp().run()
+    except BaseException:
+        err = traceback.format_exc()
+        print("HEARYOU: ОШИБКА:")
+        print(err)
+        try:
+            with open(os.path.join(DATA_HOME, "hearyou_error.txt"),
+                      "w", encoding="utf-8") as fp:
+                fp.write(err)
+        except Exception:
+            pass
+        try:
+            input("[Нажми Enter чтобы закрыть] ")
+        except Exception:
