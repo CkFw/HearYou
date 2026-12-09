@@ -59,7 +59,6 @@ jobs:
   android:
     name: Android (APK)
     runs-on: ubuntu-latest
-    if: github.event_name != 'pull_request'
     container: ghcr.io/kivy/buildozer:latest
     steps:
       - uses: actions/checkout@v4
