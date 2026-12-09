@@ -11,7 +11,7 @@ pip install kivy            # + опционально: opuslib, aiortc, soundde
 python main.py
 ``````
 
-Pydroid 3: открыть main.py и нажать ▶.
+Pydroid 3: открыть main.py и нажать.
 Сборка exe: PyInstaller main.py (данные хранятся рядом с исполняемым файлом).
 
 ## Структура
