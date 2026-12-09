@@ -6,7 +6,14 @@ import os
 import queue
 import threading
 import time
+from hearyou.calls import CallMixin
+from hearyou.discovery import HunterMixin
+from hearyou.events import BusMixin
 from hearyou.history import hist_flush
+from hearyou.node import NodeMixin
+from hearyou.relay_logic import RelayMixin
+from hearyou.roster import SessionsMixin
+from hearyou.sending import FileMixin, MessagingMixin
 from hearyou.webrtc import MQTT_VID_BURST
 class Backend(BusMixin, NodeMixin, RelayMixin, SessionsMixin,
               HunterMixin, MessagingMixin, FileMixin, CallMixin):
