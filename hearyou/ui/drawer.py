@@ -18,8 +18,8 @@ import io
 import os
 import traceback
 from hearyou.audio import is_phone
-from hearyou.common import AVATAR_PATH, CONFIG_PATH, MUTED, OK, PEERS_PATH, VERSION, esc, load_json, load_store, read_enc_file, save_json, write_enc_file
-from hearyou.design import ACCENT_BTN, AV_COLORS, BG, FIELD, GRAY_BTN, HIST_PAGE, ROW, ROW_ACTIVE, RoundButton, SURFACE, TXT, TXT_MUTED, _avatar_square_jpeg, avatar_label, card_bg, divider, hint_label, icon_button, nick_color, photo_avatar, status_label, styled_button, styled_input
+from hearyou.common import ACCENT_BTN, AVATAR_PATH, CONFIG_PATH, HIST_PAGE, MUTED, OK, PEERS_PATH, VERSION, esc, load_json, load_store, read_enc_file, save_json, write_enc_file
+from hearyou.design import AV_COLORS, BG, FIELD, GRAY_BTN, ROW, ROW_ACTIVE, RoundButton, SURFACE, TXT, TXT_MUTED, _avatar_square_jpeg, avatar_label, card_bg, divider, hint_label, icon_button, nick_color, photo_avatar, status_label, styled_button, styled_input
 class DrawerMixin:
     def _build_sidebar(self, root, phone):
         """v2.9.0: панель чатов. ПК — всегда видна слева (280dp),
