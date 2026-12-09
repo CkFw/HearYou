@@ -1,9 +1,3 @@
 kivy>=2.1
 # опционально, включаются автоматически при наличии:
-# numpy
-# opuslib          (нативная libopus)
-# aiortc           (WebRTC-звонки)
-# sounddevice      (звук на ПК)
-# Pillow           (миниатюры фото)
-# ffpyplayer       (встроенный плеер)
-# pystray          (трей Windows)
+# numpy / opuslib / aiortc / sounddevice / Pillow / ffpyplayer / pystray
