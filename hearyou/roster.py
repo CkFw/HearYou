@@ -7,7 +7,7 @@ import os
 import time
 import traceback
 from hearyou.common import HISTORY_DIR, HISTORY_PATH, PEERS_PATH, load_store, my_prof_payload, read_enc_file, save_store
-from hearyou.history import _hist_migrate_key, hist_all_chats, hist_flush, load_history_tail
+from hearyou.history import Session, _hist_migrate_key, hist_all_chats, hist_flush, load_history_tail
 class SessionsMixin:
     def _nick_from_peers(self, pid):
         peers = load_store(PEERS_PATH, {})

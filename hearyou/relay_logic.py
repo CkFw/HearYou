@@ -11,7 +11,7 @@ import traceback
 from hearyou.common import ADDR_RE, CONFIG_PATH, DEDUPE_SEC, OUTBOX_PATH, PEERS_PATH, PRESENCE_TTL, RATE_LIMITS, REKEY_SEC, SECRET_PATH, load_json, load_store, packet_mac, prune_seen, read_enc_file, replay_ok, save_json, save_store, stream_xor, write_enc_file
 from hearyou.crypto import _KX_P, auth_proof, kx_pack, kx_pub, room_id, room_key, session_key
 from hearyou.history import hist_flush, hist_mark_dirty
-from hearyou.mqtt import MQTT_PREFIX
+from hearyou.mqtt import MQTT_PREFIX, MiniMqtt
 class RelayMixin:
     # ---------------------------------------------------------------- статус
     def mqtt_line(self):

@@ -18,7 +18,7 @@ import os
 import threading
 import time
 import traceback
-from hearyou.audio import RATE, _jni
+from hearyou.audio import RATE, _VoiceOut, _jni
 _WRTC_LOOP = None
 _WRTC_LOCK = threading.Lock()
 
