@@ -2,6 +2,15 @@
 # HEARYOU — события сети → UI (вызываются через очередь из Backend).
 
 
+from kivy.clock import Clock
+from kivy.metrics import dp
+from kivy.uix.boxlayout import BoxLayout
+import os
+import time
+import traceback
+from hearyou.audio import is_phone
+from hearyou.common import FG, OK, esc, human_size
+from hearyou.design import GREEN_BTN, RED_BTN, TXT, status_label
 class EventsMixin:
     def on_node_ready(self):
         be = self.backend

@@ -2,6 +2,19 @@
 # HEARYOU — приложение: экраны, цикл событий, состояние UI.
 
 
+from kivy.app import App
+from kivy.clock import Clock
+from kivy.core.window import Window
+from kivy.metrics import dp
+from kivy.uix.image import Image
+import os
+import sys
+import time
+import traceback
+from hearyou.compat import _SOUND_OK, _TRAY_OK, pystray, winsound
+from hearyou.audio import is_phone
+from hearyou.common import CONFIG_PATH, NICK_RE, VERSION, _bg_notify_cancel, _bg_notify_start, load_json
+from hearyou.design import BG, _apply_theme
 class HearyouApp(RegScreenMixin, ChatScreenMixin, DrawerMixin, ChatViewMixin,
                  ComposeMixin, ModalMixin, CallUiMixin, EventsMixin, App):
     def build(self):

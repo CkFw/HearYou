@@ -2,6 +2,19 @@
 # HEARYOU — модальные окна: новый чат, меню чата, профиль пира.
 
 
+from kivy.clock import Clock
+from kivy.metrics import dp
+from kivy.uix.anchorlayout import AnchorLayout
+from kivy.uix.boxlayout import BoxLayout
+from kivy.uix.label import Label
+from kivy.uix.scrollview import ScrollView
+from kivy.uix.spinner import Spinner
+from kivy.uix.togglebutton import ToggleButton
+import io
+import traceback
+from hearyou.audio import _jni
+from hearyou.common import BAD, CONFIG_PATH, FG, OK, PEERS_PATH, SECRET_PATH, VERSION, esc, load_json, load_store, save_json, short_id, write_enc_file
+from hearyou.design import ACCENT_BTN, ACCENT_CHOICES, CARD, GRAY_BTN, RED_BTN, TXT, TXT_MUTED, card_bg, divider, hint_label, photo_avatar, status_label, styled_button, styled_input
 class ModalMixin:
     # ---------------------------------------------------------------- каркас
     def _show_modal(self, title, rows):

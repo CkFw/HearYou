@@ -3,6 +3,16 @@
 # красивые пустые состояния.
 
 
+from kivy.clock import Clock
+from kivy.metrics import dp
+from kivy.uix.anchorlayout import AnchorLayout
+from kivy.uix.boxlayout import BoxLayout
+from kivy.uix.button import Button
+import time
+import traceback
+from hearyou.audio import is_phone
+from hearyou.common import FG, HIST_PAGE, _row_ts, esc, file_fid
+from hearyou.design import ACCENT_BTN, GRAY_BTN, _btn_text, avatar_label, hint_label, photo_avatar
 class ChatViewMixin:
     # ---------------------------------------------------------------- пусто
     def _empty_state(self, text):
