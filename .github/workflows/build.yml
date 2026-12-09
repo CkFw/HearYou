@@ -35,12 +35,33 @@ jobs:
           python -m pip install --upgrade pip
           pip install kivy pyinstaller
 
-      - name: Build executable
+      - name: Install Linux system libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libmtdev1 xvfb
+
+      - name: Build executable (Linux)
+        env:
+          KIVY_NO_ARGS: '1'
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: >
+          xvfb-run -a pyinstaller --onefile --windowed --name hearyou
+          --icon icon.ico
+          --add-data "icon.ico${{ matrix.sep }}."
+          main.py
+        if: runner.os == 'Linux'
+
+      - name: Build executable (Windows)
+        env:
+          KIVY_NO_ARGS: '1'
         run: >
           pyinstaller --onefile --windowed --name hearyou
           --icon icon.ico
           --add-data "icon.ico${{ matrix.sep }}."
           main.py
+        if: runner.os == 'Windows'
 
       - name: Rename artifact (Linux)
         if: runner.os == 'Linux'
@@ -76,6 +97,8 @@ jobs:
           restore-keys: buildozer-
 
       - name: Build APK
+        env:
+          BUILDOZER_ALLOW_ROOT: '1'
         run: buildozer android debug
 
       - uses: actions/upload-artifact@v4
