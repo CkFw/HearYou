@@ -101,10 +101,16 @@ jobs:
 
       - name: Pre-install Android SDK components
         run: |
-          SDK=/github/home/.buildozer/android/platform/android-sdk
+          export SDK=/github/home/.buildozer/android/platform/android-sdk
           mkdir -p $SDK
-          wget -q https://dl.google.com/android/repository/commandlinetools-linux-6514223_latest.zip -O /tmp/cmdtools.zip
-          unzip -q /tmp/cmdtools.zip -d $SDK
+          python3 - <<'PYEOF'
+          import os, urllib.request, zipfile
+          sdk = os.environ["SDK"]
+          url = "https://dl.google.com/android/repository/commandlinetools-linux-6514223_latest.zip"
+          tmp = "/tmp/cmdtools.zip"
+          urllib.request.urlretrieve(url, tmp)
+          zipfile.ZipFile(tmp).extractall(sdk)
+          PYEOF
           yes | $SDK/tools/bin/sdkmanager --sdk_root=$SDK "platform-tools" "build-tools;34.0.0" "platforms;android-34" > /dev/null
 
       - name: Build APK
