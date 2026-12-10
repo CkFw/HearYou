@@ -9,8 +9,11 @@ version = 3.5.38
 requirements = python3,kivy,certifi
 orientation = portrait
 fullscreen = False
-icon.filename = call.png
-presplash.filename = call.png
+icon.filename = android_icon.png
+presplash.filename = presplash.png
+
+android.icon_adaptive_background = #121418
+android.icon_adaptive_foreground = android_icon_fg.png
 
 android.api = 34
 android.archs = arm64-v8a, armeabi-v7a
