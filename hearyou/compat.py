@@ -21,6 +21,7 @@ try:
     import ffpyplayer  # noqa: F401
     _VIDEO_OK = True
 except Exception:
+    ffpyplayer = None
     _VIDEO_OK = False
 
 # v3.5.0: трей + уведомления Windows (pystray + winsound). Всё опционально:
@@ -29,12 +30,14 @@ try:
     import pystray  # noqa: F401
     _TRAY_OK = True
 except Exception:
+    pystray = None
     _TRAY_OK = False
 
 try:
     import winsound  # noqa: F401
     _SOUND_OK = True
 except Exception:
+    winsound = None
     _SOUND_OK = False
 
 try:
