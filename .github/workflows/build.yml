@@ -93,10 +93,19 @@ jobs:
         uses: actions/cache@v4
         with:
           path: |
-            /root/.buildozer
-            /root/.android
+            /github/home/.buildozer
+            /github/home/.android
+            /github/home/.gradle
           key: buildozer-${{ hashFiles('buildozer.spec') }}
           restore-keys: buildozer-
+
+      - name: Pre-install Android SDK components
+        run: |
+          SDK=/github/home/.buildozer/android/platform/android-sdk
+          mkdir -p $SDK
+          wget -q https://dl.google.com/android/repository/commandlinetools-linux-6514223_latest.zip -O /tmp/cmdtools.zip
+          unzip -q /tmp/cmdtools.zip -d $SDK
+          yes | $SDK/tools/bin/sdkmanager --sdk_root=$SDK "platform-tools" "build-tools;34.0.0" "platforms;android-34" > /dev/null
 
       - name: Build APK
         env:
