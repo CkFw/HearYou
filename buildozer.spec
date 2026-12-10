@@ -19,7 +19,7 @@ android.skip_update = True
 android.permissions = INTERNET,RECORD_AUDIO,POST_NOTIFICATIONS
 
 # стабильный релиз python-for-android: в master сломана установка pyjnius
-p4a.branch = 2024.7.6
+p4a.branch = v2024.01.21
 
 log_level = 2
 
