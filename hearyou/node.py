@@ -10,7 +10,7 @@ import time
 import traceback
 import zlib
 from hearyou.audio import vm_marker, vm_save_wav
-from hearyou.common import BASE_PORT, IDENT_DIR, IP_RE, PROTO, VM_RATE, WARN, _row_ts, short_path
+from hearyou.common import BASE_PORT, DATA_HOME, IDENT_DIR, IP_RE, PROTO, VM_RATE, WARN, _row_ts, short_path
 from hearyou.history import save_history_entry
 try:
     from librats_py import RatsNode, LogLevel, set_log_level

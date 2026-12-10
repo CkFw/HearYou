@@ -24,7 +24,7 @@ import traceback
 import zlib
 from hearyou.compat import _OPUS_OK, opuslib
 from hearyou.audio import AGC, AudioError, CHUNK, DTX_PERIOD, FRAME, HighPassFilter, RATE, VAD_HOLD, VAD_RMS, VID_FPS_MQTT, VID_FPS_P2P, VID_H, VID_Q, VID_Q_MQTT, VID_W, _OPUS_BITRATE, _OPUS_BITRATE_LOW, _down2, _opus_fec_on, _opus_pack, _opus_unpack, _rms_int16, _up2, _ver_ge, get_audio, soft_clip, voice_rx_plan
-from hearyou.common import CONFIG_PATH, VERSION, load_json
+from hearyou.common import CONFIG_PATH, DATA_HOME, VERSION, load_json
 from hearyou.webrtc import MQTT_VID_BPS, MQTT_VID_BURST, SCREEN_FPS, SCREEN_FPS_MQTT, SCREEN_JPEG_Q, SCREEN_JPEG_Q_MQTT, SCREEN_MAX_W, SCREEN_MAX_W_MQTT, _WebRTCSession, _android_scr_release, _android_screen_grab, _android_screen_request, _screen_grab, _screen_jpeg, _screen_track_cls, _wrtc_available
 RING_TIMEOUT = 45.0     # сколько секунд ждём ответа на гудок
 LOST_TIMEOUT = 15.0     # тишина от пира в активном звонке => связь потеряна
