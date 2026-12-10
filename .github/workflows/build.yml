@@ -111,6 +111,7 @@ jobs:
           urllib.request.urlretrieve(url, tmp)
           zipfile.ZipFile(tmp).extractall(sdk)
           PYEOF
+          chmod +x $SDK/tools/bin/*
           yes | $SDK/tools/bin/sdkmanager --sdk_root=$SDK "platform-tools" "build-tools;34.0.0" "platforms;android-34" > /dev/null
 
       - name: Build APK
