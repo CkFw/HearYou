@@ -9,6 +9,24 @@ import os
 import traceback
 
 
+def _android_request_permissions():
+    # v3.5.39: Android 6.0+ — опасные разрешения запрашиваются в рантайме.
+    # В манифесте их мало: без запроса AudioRecord.getState() != 1 (не работает
+    # микрофон: звонки и голосовые), Camera.open() кидает Exception (нет вебки).
+    # В Pydroid 3 это делал сам Pydroid, в APK — обязаны мы.
+    try:
+        from android.permissions import Permission, request_permissions
+    except Exception:
+        return
+    try:
+        request_permissions([
+            Permission.RECORD_AUDIO,
+            Permission.CAMERA,
+        ])
+    except Exception:
+        pass
+
+
 def _show_fatal(exc):
     err = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
     traceback.print_exc()
@@ -54,6 +72,7 @@ if __name__ == "__main__":
     except Exception as exc:
         _show_fatal(exc)
     else:
+        _android_request_permissions()
         try:
             main()
         except Exception as exc:
