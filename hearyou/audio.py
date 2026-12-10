@@ -399,26 +399,29 @@ def vm_load_wave_ts(ts, n=VM_BARS):
 
 
 def _android_open_mic(autoclass, jb, want_rate):
-    """v3.5.39: открывает AudioRecord с ПЕРЕБОРОМ источников и пробой звука.
+    """v3.5.41: открывает AudioRecord с ПЕРЕБОРОМ источников, выбирая ЖИВОЙ.
 
     VOICE_COMMUNICATION на части телефонов возвращает одни нули, пока система
     не считает, что идёт настоящий звонок (симптом: ГС и звонок записываются,
-    длительность верная, но там тишина). Поэтому пробуем источники по очереди:
-    каждый открываем, читаем ~100 мс и ищем хоть один неглухой отсчёт.
-    Первый источник с звуком возвращаем; если все молчат (тихая комната) —
-    возвращаем первый успешно открытый. Возвращает (rec|None, rate, src_name).
+    длительность верная, но там тишина). Поэтому пробуем источники по очереди и меряем у каждого ПИК |s| за ~160 мс
+    (v3.5.41): живой микрофон даже в тихой комнате даёт ненулевой шумовой пол,
+    мёртвый — ровные нули. Проба v3.5.39 «первый громкий (|s|>150)» ошибалась,
+    если в момент записи человек ещё молчит — выбирался мёртвый источник.
+    Берём источник с максимальным пиком (при равенстве — по приоритету,
+    VOICE_COMMUNICATION последним); пробные записи закрываем, победителя
+    переоткрываем. Возвращает (rec|None, rate, src_name).
     """
     AudioRecord = autoclass("android.media.AudioRecord")
     AudioFormat = autoclass("android.media.AudioFormat")
     try:
         AS = autoclass("android.media.MediaRecorder$AudioSource")
-        srcs = [("VOICE_COMMUNICATION", AS.VOICE_COMMUNICATION),
-                ("VOICE_RECOGNITION", AS.VOICE_RECOGNITION),
+        srcs = [("VOICE_RECOGNITION", AS.VOICE_RECOGNITION),
                 ("MIC", AS.MIC),
-                ("DEFAULT", AS.DEFAULT)]
+                ("DEFAULT", AS.DEFAULT),
+                ("VOICE_COMMUNICATION", AS.VOICE_COMMUNICATION)]
     except Exception:
-        srcs = [("VOICE_COMMUNICATION", 7), ("VOICE_RECOGNITION", 6),
-                ("MIC", 1), ("DEFAULT", 0)]
+        srcs = [("VOICE_RECOGNITION", 6), ("MIC", 1),
+                ("DEFAULT", 0), ("VOICE_COMMUNICATION", 7)]
     ch = AudioFormat.CHANNEL_IN_MONO
     fmt = AudioFormat.ENCODING_PCM_16BIT
     rate = want_rate
@@ -434,12 +437,12 @@ def _android_open_mic(autoclass, jb, want_rate):
     if minb <= 0:
         return None, want_rate, ""
     buf = jb.make(FRAME)
-    fallback = None
-    for name, src in srcs:
+
+    def _open(src):
         try:
             rec = AudioRecord(src, rate, ch, fmt, max(minb, FRAME * 4))
         except Exception:
-            continue
+            return None
         try:
             if rec.getState() != 1:
                 raise AudioError("uninitialized")
@@ -451,9 +454,26 @@ def _android_open_mic(autoclass, jb, want_rate):
                 rec.release()
             except Exception:
                 pass
+            return None
+        return rec
+
+    def _release(rec):
+        try:
+            rec.stop()
+        except Exception:
+            pass
+        try:
+            rec.release()
+        except Exception:
+            pass
+
+    best = None
+    for name, src in srcs:
+        rec = _open(src)
+        if rec is None:
             continue
-        loud = False
-        for _ in range(5):
+        peak = 0
+        for _ in range(8):
             try:
                 got = rec.read(buf, 0, FRAME, 0)
             except Exception:
@@ -466,25 +486,21 @@ def _android_open_mic(autoclass, jb, want_rate):
                 s = raw[i] | (raw[i + 1] << 8)
                 if s >= 32768:
                     s -= 65536
-                if s > 150 or s < -150:
-                    loud = True
-                    break
-            if loud:
+                if s < 0:
+                    s = -s
+                if s > peak:
+                    peak = s
+            if peak > 150:
                 break
-        if loud:
-            return rec, rate, name
-        if fallback is None:
-            fallback = (rec, rate, name)
-        else:
-            try:
-                rec.stop()
-                rec.release()
-            except Exception:
-                pass
-    if fallback is not None:
-        return fallback
-    return None, want_rate, ""
-
+        _release(rec)
+        if best is None or peak > best[0]:
+            best = (peak, name, src)
+    if best is None:
+        return None, want_rate, ""
+    rec = _open(best[2])
+    if rec is None:
+        return None, want_rate, ""
+    return rec, rate, best[1]
 
 def vm_record_worker(st):
     """Запись ГС с микрофона в st["pcm"] (8 кГц моно int16).
