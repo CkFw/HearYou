@@ -15,6 +15,7 @@ presplash.filename = call.png
 android.api = 34
 android.archs = arm64-v8a, armeabi-v7a
 android.accept_sdk_license = True
+android.skip_update = True
 android.permissions = INTERNET,RECORD_AUDIO,POST_NOTIFICATIONS
 
 log_level = 2
