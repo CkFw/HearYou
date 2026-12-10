@@ -71,10 +71,25 @@ jobs:
         if: runner.os == 'Windows'
         run: Move-Item dist/hearyou.exe dist/hearyou-windows.exe
 
+      - name: Package with icons (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          cp call.png dist/
+          cp icon.ico dist/hearyou_icon.ico
+          cd dist
+          zip -q hearyou-linux.zip hearyou-linux call.png hearyou_icon.ico
+
+      - name: Package with icons (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          Copy-Item call.png dist\
+          Copy-Item icon.ico dist\hearyou_icon.ico
+          Compress-Archive -Path dist\hearyou-windows.exe, dist\call.png, dist\hearyou_icon.ico -DestinationPath dist\hearyou-windows.zip -Force
+
       - uses: actions/upload-artifact@v4
         with:
           name: hearyou-${{ matrix.os }}
-          path: dist/hearyou-*
+          path: dist/*.zip
           retention-days: 30
 
   android:
@@ -121,6 +136,6 @@ jobs:
       - uses: softprops/action-gh-release@v2
         with:
           files: |
-            dist/hearyou-windows.exe
-            dist/hearyou-linux
+            dist/hearyou-windows.zip
+            dist/hearyou-linux.zip
             dist/*.apk
