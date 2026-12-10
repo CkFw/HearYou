@@ -409,7 +409,10 @@ def _android_open_mic(autoclass, jb, want_rate):
     если в момент записи человек ещё молчит — выбирался мёртвый источник.
     Берём источник с максимальным пиком (при равенстве — по приоритету,
     VOICE_COMMUNICATION последним); пробные записи закрываем, победителя
-    переоткрываем. Возвращает (rec|None, rate, src_name).
+    переоткрываем. v3.5.42: дополнительно возвращает строку пиков пробы каждого
+    источника («VR=312 MIC=45 DEF=0 VC=0») — по ней видно, все ли источники мёртвые
+    (ровные нули = микрофон заблокирован системой, а не выбран не тот источник).
+    Возвращает (rec|None, rate, src_name, peaks_str).
     """
     AudioRecord = autoclass("android.media.AudioRecord")
     AudioFormat = autoclass("android.media.AudioFormat")
@@ -435,8 +438,11 @@ def _android_open_mic(autoclass, jb, want_rate):
             rate = r
             break
     if minb <= 0:
-        return None, want_rate, ""
+        return None, want_rate, "", ""
     buf = jb.make(FRAME)
+    short = {"VOICE_RECOGNITION": "VR", "MIC": "MIC", "DEFAULT": "DEF",
+             "VOICE_COMMUNICATION": "VC"}
+    marks = {}
 
     def _open(src):
         try:
@@ -471,6 +477,7 @@ def _android_open_mic(autoclass, jb, want_rate):
     for name, src in srcs:
         rec = _open(src)
         if rec is None:
+            marks[name] = None
             continue
         peak = 0
         for _ in range(8):
@@ -493,14 +500,21 @@ def _android_open_mic(autoclass, jb, want_rate):
             if peak > 150:
                 break
         _release(rec)
+        marks[name] = peak
         if best is None or peak > best[0]:
             best = (peak, name, src)
+    # v3.5.42: строка пиков пробы — для диагностики «тишины» (все нули = система
+    # глушит микрофон целиком, см. сообщение в vm_record_worker)
+    peaks = " ".join(
+        short.get(n, n) + ("=" + ("-" if marks.get(n) is None
+                                  else str(marks.get(n))))
+        for n, _s in srcs)
     if best is None:
-        return None, want_rate, ""
+        return None, want_rate, "", peaks
     rec = _open(best[2])
     if rec is None:
-        return None, want_rate, ""
-    return rec, rate, best[1]
+        return None, want_rate, "", peaks
+    return rec, rate, best[1], peaks
 
 def vm_record_worker(st):
     """Запись ГС с микрофона в st["pcm"] (8 кГц моно int16).
@@ -511,6 +525,7 @@ def vm_record_worker(st):
     pcm = bytearray()
     t0 = time.time()
     src_name = ""
+    peaks = ""   # v3.5.42: строка пиков пробы (заполнена только на Android-ветке)
     try:
         import sounddevice as sd
     except Exception:
@@ -548,7 +563,7 @@ def vm_record_worker(st):
         try:
             autoclass, jarray = _jni()
             jb = _JavaBytes(autoclass, jarray)
-            rec, rate, src_name = _android_open_mic(autoclass, jb, RATE)
+            rec, rate, src_name, peaks = _android_open_mic(autoclass, jb, RATE)
             if rec is None:
                 raise AudioError(
                     "AudioRecord не инициализирован (нет разрешения?)")
@@ -567,6 +582,17 @@ def vm_record_worker(st):
                 if rate == RATE:
                     raw = _down2(raw)
                 pcm += raw
+            # v3.5.42: пока rec ещё жив — спросить у Android, не приглушён ли именно
+            # наш клиент. API 29+: общий выключатель микрофона (шторка/Настройки →
+            # Конфиденциальность → Микрофон) даёт ИМЕННО эту картину: разрешение
+            # выдано, запись идёт, ошибок нет, но все источники возвращают нули
+            # (isClientSilenced() == True).
+            try:
+                cfg = rec.getActiveRecordingConfiguration()
+                if cfg is not None and cfg.isClientSilenced():
+                    st["mic_silenced"] = True
+            except Exception:
+                pass
             try:
                 rec.stop()
                 rec.release()
@@ -579,7 +605,15 @@ def vm_record_worker(st):
     # v3.5.39: если запись есть, но данные — сплошные нули, не молчим:
     # ГС «без голоса» = источник микрофона молчит (диагностика).
     if st["pcm"] and st["pcm"].count(0) == len(st["pcm"]) and not st.get("err"):
-        st["err"] = "Микрофон даёт тишину (источник " + (src_name if src_name else "?") + ")"
+        # v3.5.42: ровные нули при живой записи = система глушит микрофон.
+        if st.get("mic_silenced"):
+            st["err"] = ("Микрофон заблокирован Android: выключен общий доступ "
+                         "к микрофону. Включи его в шторке быстр. настроек или "
+                         "Настройки → Конфиденциальность → Микрофон")
+        else:
+            st["err"] = ("Микрофон даёт тишину (источник "
+                         + (src_name if src_name else "?")
+                         + "; пики пробы " + (peaks if peaks else "?") + ")")
 
 
 def _speed_resample(frames, speed):
@@ -1529,7 +1563,7 @@ class _AndroidAudio(_MicBuf):
                 raise AudioError("minBufferSize <= 0")
             # v3.5.39: перебор источников с пробой звука (VOICE_COMMUNICATION
             # на части телефонов молчит — см. _android_open_mic).
-            rec, self._in_rate, _src = _android_open_mic(
+            rec, self._in_rate, _src, _peaks = _android_open_mic(
                 autoclass, self._jb, RATE)
             if rec is None:
                 raise AudioError("AudioRecord не инициализирован "

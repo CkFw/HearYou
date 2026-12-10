@@ -195,6 +195,14 @@ class NodeMixin:
             addr = str((value or {}).get("addr") or "")
         except Exception:
             nick, addr = "", ""
+        # v3.5.42: эхо собственного hello (свой pid/ник) — не создаю чат с самим собой
+        if nick and str(self.my_nick or "").strip().lower() == nick:
+            return
+        try:
+            if pid and str(pid) == str(self.own_id() or ""):
+                return
+        except Exception:
+            pass
         if nick:
             self._remember_peer(nick, addr, pid)
         sess = self._ensure_session(pid, nick)

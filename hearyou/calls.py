@@ -928,6 +928,15 @@ class CallMixin:
                 except Exception:
                     img = None
                 if img is None:
+                    # v3.5.42: молча продолжать нельзя — у получателя «демка не
+                    # показывается», а у отправителя даже статуса нет. На ПК это
+                    # почти всегда отсутствие Pillow (ImageGrab недоступен).
+                    d = call.setdefault("diag", {})
+                    d["scr_grab_none"] = d.get("scr_grab_none", 0) + 1
+                    if d["scr_grab_none"] == 10:
+                        self.post(self.app.on_call_status,
+                                  "Экран: кадры не захватываются "
+                                  "(на ПК нужен пакет Pillow)", "warn")
                     continue
                 jpeg = _screen_jpeg(img, max_w=max_w, quality=q)
                 if not jpeg:
