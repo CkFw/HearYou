@@ -14,7 +14,7 @@ import traceback
 from hearyou.compat import _SOUND_OK, _TRAY_OK, pystray, winsound
 from hearyou.audio import _SDAudio, is_phone
 from hearyou.backend import Backend
-from hearyou.common import CONFIG_PATH, NICK_RE, VERSION, _RESOURCE_DIR, _SCRIPT_DIR, _bg_notify_cancel, _bg_notify_start, load_json
+from hearyou.common import CONFIG_PATH, DATA_HOME, NICK_RE, VERSION, _RESOURCE_DIR, _SCRIPT_DIR, _bg_notify_cancel, _bg_notify_start, load_json
 from hearyou.design import BG, _apply_theme
 from hearyou.ui.actions import ComposeMixin
 from hearyou.ui.call_ui import CallUiMixin
@@ -24,6 +24,7 @@ from hearyou.ui.modals import ModalMixin
 from hearyou.ui.net_events import EventsMixin
 from hearyou.ui.screen_chat import ChatScreenMixin
 from hearyou.ui.screen_register import RegScreenMixin
+from hearyou.node import IMPORT_ERROR
 class HearyouApp(RegScreenMixin, ChatScreenMixin, DrawerMixin, ChatViewMixin,
                  ComposeMixin, ModalMixin, CallUiMixin, EventsMixin, App):
     def build(self):
