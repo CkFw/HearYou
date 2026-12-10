@@ -398,6 +398,94 @@ def vm_load_wave_ts(ts, n=VM_BARS):
     return out
 
 
+def _android_open_mic(autoclass, jb, want_rate):
+    """v3.5.39: открывает AudioRecord с ПЕРЕБОРОМ источников и пробой звука.
+
+    VOICE_COMMUNICATION на части телефонов возвращает одни нули, пока система
+    не считает, что идёт настоящий звонок (симптом: ГС и звонок записываются,
+    длительность верная, но там тишина). Поэтому пробуем источники по очереди:
+    каждый открываем, читаем ~100 мс и ищем хоть один неглухой отсчёт.
+    Первый источник с звуком возвращаем; если все молчат (тихая комната) —
+    возвращаем первый успешно открытый. Возвращает (rec|None, rate, src_name).
+    """
+    AudioRecord = autoclass("android.media.AudioRecord")
+    AudioFormat = autoclass("android.media.AudioFormat")
+    try:
+        AS = autoclass("android.media.MediaRecorder$AudioSource")
+        srcs = [("VOICE_COMMUNICATION", AS.VOICE_COMMUNICATION),
+                ("VOICE_RECOGNITION", AS.VOICE_RECOGNITION),
+                ("MIC", AS.MIC),
+                ("DEFAULT", AS.DEFAULT)]
+    except Exception:
+        srcs = [("VOICE_COMMUNICATION", 7), ("VOICE_RECOGNITION", 6),
+                ("MIC", 1), ("DEFAULT", 0)]
+    ch = AudioFormat.CHANNEL_IN_MONO
+    fmt = AudioFormat.ENCODING_PCM_16BIT
+    rate = want_rate
+    minb = 0
+    for r in (want_rate, want_rate // 2):
+        try:
+            minb = AudioRecord.getMinBufferSize(r, ch, fmt)
+        except Exception:
+            minb = 0
+        if minb > 0:
+            rate = r
+            break
+    if minb <= 0:
+        return None, want_rate, ""
+    buf = jb.make(FRAME)
+    fallback = None
+    for name, src in srcs:
+        try:
+            rec = AudioRecord(src, rate, ch, fmt, max(minb, FRAME * 4))
+        except Exception:
+            continue
+        try:
+            if rec.getState() != 1:
+                raise AudioError("uninitialized")
+            rec.startRecording()
+            if rec.getRecordingState() != 3:
+                raise AudioError("not recording")
+        except Exception:
+            try:
+                rec.release()
+            except Exception:
+                pass
+            continue
+        loud = False
+        for _ in range(5):
+            try:
+                got = rec.read(buf, 0, FRAME, 0)
+            except Exception:
+                got = 0
+            if got <= 0:
+                time.sleep(0.02)
+                continue
+            raw = jb.captured(buf, got)
+            for i in range(0, len(raw) - 1, 2):
+                s = raw[i] | (raw[i + 1] << 8)
+                if s >= 32768:
+                    s -= 65536
+                if s > 150 or s < -150:
+                    loud = True
+                    break
+            if loud:
+                break
+        if loud:
+            return rec, rate, name
+        if fallback is None:
+            fallback = (rec, rate, name)
+        else:
+            try:
+                rec.stop()
+                rec.release()
+            except Exception:
+                pass
+    if fallback is not None:
+        return fallback
+    return None, want_rate, ""
+
+
 def vm_record_worker(st):
     """Запись ГС с микрофона в st["pcm"] (8 кГц моно int16).
 
@@ -406,6 +494,7 @@ def vm_record_worker(st):
     """
     pcm = bytearray()
     t0 = time.time()
+    src_name = ""
     try:
         import sounddevice as sd
     except Exception:
@@ -443,33 +532,10 @@ def vm_record_worker(st):
         try:
             autoclass, jarray = _jni()
             jb = _JavaBytes(autoclass, jarray)
-            AudioRecord = autoclass("android.media.AudioRecord")
-            AudioFormat = autoclass("android.media.AudioFormat")
-            try:
-                AudioSource = autoclass(
-                    "android.media.MediaRecorder$AudioSource")
-                mic_src = AudioSource.VOICE_COMMUNICATION
-            except Exception:
-                mic_src = 7
-            ch = AudioFormat.CHANNEL_IN_MONO
-            fmt = AudioFormat.ENCODING_PCM_16BIT
-            rate = RATE
-            minb = 0
-            for r in (RATE, RATE // 2):
-                try:
-                    minb = AudioRecord.getMinBufferSize(r, ch, fmt)
-                except Exception:
-                    minb = 0
-                if minb > 0:
-                    rate = r
-                    break
-            if minb <= 0:
-                raise AudioError("minBufferSize <= 0")
-            rec = AudioRecord(mic_src, rate, ch, fmt, max(minb, FRAME * 4))
-            if rec.getState() != 1:
+            rec, rate, src_name = _android_open_mic(autoclass, jb, RATE)
+            if rec is None:
                 raise AudioError(
                     "AudioRecord не инициализирован (нет разрешения?)")
-            rec.startRecording()
             n = FRAME if rate == RATE else FRAME // 2
             buf = jb.make(n)
             while not st["stop"] and time.time() - t0 < VM_MAX_SEC:
@@ -494,6 +560,10 @@ def vm_record_worker(st):
             st["err"] = "Микрофон недоступен: " + str(e)[:100]
     st["pcm"] = bytes(pcm)
     st["dur"] = time.time() - t0
+    # v3.5.39: если запись есть, но данные — сплошные нули, не молчим:
+    # ГС «без голоса» = источник микрофона молчит (диагностика).
+    if st["pcm"] and st["pcm"].count(0) == len(st["pcm"]) and not st.get("err"):
+        st["err"] = "Микрофон даёт тишину (источник " + (src_name if src_name else "?") + ")"
 
 
 def _speed_resample(frames, speed):
@@ -1368,18 +1438,6 @@ class _AndroidAudio(_MicBuf):
         AudioRecord = autoclass("android.media.AudioRecord")
         AudioTrack = autoclass("android.media.AudioTrack")
         AudioFormat = autoclass("android.media.AudioFormat")
-        # AudioSource достаём ОТДЕЛЬНЫМ классом: обращение
-        # MediaRecorder.AudioSource.MIC на части версий pyjnius падает с
-        # «no attribute mNativeMediaRecorder» (jnius разворачивает ВСЕ
-        # статические поля класса, включая приватные). Внутренний класс
-        # MediaRecorder$AudioSource это обходит. VOICE_COMMUNICATION == 7:
-        # в отличие от MIC (6) не включает агрессивное подавление,
-        # которое глушит голос в VoIP-звонках на части телефонов.
-        try:
-            AudioSource = autoclass("android.media.MediaRecorder$AudioSource")
-            mic_src = AudioSource.VOICE_COMMUNICATION
-        except Exception:
-            mic_src = 7   # MediaRecorder.AudioSource.VOICE_COMMUNICATION
         ch_in = AudioFormat.CHANNEL_IN_MONO
         ch_out = AudioFormat.CHANNEL_OUT_MONO
         fmt = AudioFormat.ENCODING_PCM_16BIT
@@ -1453,14 +1511,13 @@ class _AndroidAudio(_MicBuf):
                     break
             if min_in <= 0:
                 raise AudioError("minBufferSize <= 0")
-            rec = AudioRecord(mic_src, self._in_rate, ch_in,
-                              fmt, max(min_in, FRAME * 4))
-            if rec.getState() != 1:   # STATE_UNINITIALIZED
+            # v3.5.39: перебор источников с пробой звука (VOICE_COMMUNICATION
+            # на части телефонов молчит — см. _android_open_mic).
+            rec, self._in_rate, _src = _android_open_mic(
+                autoclass, self._jb, RATE)
+            if rec is None:
                 raise AudioError("AudioRecord не инициализирован "
                                  "(нет разрешения?)")
-            rec.startRecording()
-            if rec.getRecordingState() != 3:   # RECORDSTATE_RECORDING
-                raise AudioError("запись не запустилась (нет разрешения?)")
             self._rec = rec
             self.mic_error = None
         except Exception as e:
