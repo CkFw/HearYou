@@ -14,7 +14,7 @@ import traceback
 from hearyou.compat import _SOUND_OK, _TRAY_OK, pystray, winsound
 from hearyou.audio import _SDAudio, is_phone
 from hearyou.backend import Backend
-from hearyou.common import CONFIG_PATH, NICK_RE, VERSION, _bg_notify_cancel, _bg_notify_start, load_json
+from hearyou.common import CONFIG_PATH, NICK_RE, VERSION, _RESOURCE_DIR, _SCRIPT_DIR, _bg_notify_cancel, _bg_notify_start, load_json
 from hearyou.design import BG, _apply_theme
 from hearyou.ui.actions import ComposeMixin
 from hearyou.ui.call_ui import CallUiMixin
@@ -273,7 +273,9 @@ class HearyouApp(RegScreenMixin, ChatScreenMixin, DrawerMixin, ChatViewMixin,
         PIL'ом фирменный пузырь со звуковой волной (как в иконке exe)."""
         from PIL import Image as PILImage, ImageDraw
         try:
-            p = os.path.join(_SCRIPT_DIR, "hearyou_icon.ico")
+            p = os.path.join(_RESOURCE_DIR, "icon.ico")
+            if not os.path.isfile(p):
+                p = os.path.join(_SCRIPT_DIR, "hearyou_icon.ico")
             if os.path.isfile(p):
                 return PILImage.open(p).resize((64, 64))
         except Exception:
@@ -509,4 +511,4 @@ def main():
             pass
         try:
             input("[Нажми Enter чтобы закрыть] ")
-        except Exception:
+        except Exception:            pass

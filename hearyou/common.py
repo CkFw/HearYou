@@ -52,11 +52,15 @@ ADDR_RE = re.compile(r"^([A-Za-z0-9._-]+):(\d{1,5})$")
 # каталог распаковки — данные должны лежать рядом с самим exe
 if getattr(sys, "frozen", False):
     _SCRIPT_DIR = os.path.dirname(os.path.abspath(sys.executable))
+    # v3.5.39: read-only ресурсы (call.png, icon.ico), вшитые в exe через --add-data,
+    # лежат во временном каталоге распаковки; данные по-прежнему рядом с exe
+    _RESOURCE_DIR = getattr(sys, "_MEIPASS", _SCRIPT_DIR)
 else:
     # пакетная сборка: данные лежат рядом с точкой входа (main.py / Pydroid)
     _entry = sys.argv[0] if (sys.argv and sys.argv[0]) else __file__
     _SCRIPT_DIR = os.path.dirname(os.path.abspath(_entry)) or \
         os.path.dirname(os.path.abspath(__file__))
+    _RESOURCE_DIR = _SCRIPT_DIR
 _LEGACY_HOME = os.path.expanduser("~")
 
 
