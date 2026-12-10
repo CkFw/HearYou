@@ -471,7 +471,10 @@ class CallUiMixin:
                 row.add_widget(self._spk_btn)
                 box.add_widget(row)
                 add_cam()
-                add_scr()
+                # v3.5.39: кнопку «Экран» на телефоне убрали — с targetSdk 34
+                # MediaProjection требует foreground-сервис типа mediaProjection,
+                # без него Android всегда кидает SecurityException («Android не
+                # дал запись»). Вернуть после реализации сервиса.
                 add("Завершить", RED, lambda i: self.backend.hangup())
             else:
                 box.add_widget(self._mute_btn)
