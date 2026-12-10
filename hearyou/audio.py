@@ -1624,7 +1624,7 @@ def get_audio():
         except Exception as e:
             raise AudioError("Android: аудио не открылось: " + str(e)[:140])
     raise AudioError("Нет звука. ПК: pip install sounddevice. "
-                     "Android: разреши Pydroid 3 доступ к микрофону "
+                     "Android: дай приложению доступ к микрофону "
                      "в настройках Android")
 # ----------------------------------------------------------------------
 # ДИЗАЙН-СИСТЕМА
