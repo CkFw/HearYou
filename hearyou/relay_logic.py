@@ -256,6 +256,11 @@ class RelayMixin:
             return
         if pid and pid == self.own_id():
             return
+        # v3.5.42: брокер возвращает нашу же публикацию в who/<мой ник> (мы
+        # подписаны на собственную тему) — с пустым pid гвард выше не срабатывает
+        # и создавался чат с самим собой. Сравниваю и по нику.
+        if nick == str(self.my_nick or "").strip().lower():
+            return
         # интересен ли нам этот пир?
         want = bool(self.hunt and self.hunt.get("nick") == nick)
         known = nick in load_store(PEERS_PATH, {})
