@@ -629,23 +629,40 @@ class ComposeMixin:
                           "warn")
             return
         self._live_pulse("file")
-        start = os.path.expanduser("~")
-        for cand in (os.path.expanduser("~/Downloads"),
-                     "/storage/emulated/0/Download",
-                     "/storage/emulated/0/DCIM/Camera",
-                     "/storage/emulated/0/Pictures",
-                     os.path.expanduser("~/Documents"),
-                     os.path.expanduser("~")):
-            if cand and os.path.isdir(cand):
-                start = cand
-                break
+        # v3.5.43: на Android — системный SAF-диалог (ACTION_OPEN_DOCUMENT).
+        # Scoped storage Android 11+ прячет файлы общего хранилища от обычного
+        # listdir (Kivy-FileChooser показывает только папки), а SAF даёт доступ
+        # к любому файлу, который пользователь выберет сам. Выбранный файл
+        # копируем в кэш приложения и дальше шлём как обычный файл с диска.
         try:
-            from kivy.uix.filechooser import FileChooserListView
+            from kivy.utils import platform as _plat
         except Exception:
-            self.set_conn("Не удалось открыть выбор файлов", "bad")
+            _plat = ""
+        if _plat == "android":
+            self._android_pick_file()
             return
-        fc = FileChooserListView(path=start, size_hint=(1, None),
-                                 height=dp(300))
+        # v3.5.43: ПК — строительство диалога больше не может уронить приложение:
+        # любой сбой внутри FileChooser раньше гасил процесс молча (exe без
+        # консоли). Теперь вместо краха — понятное сообщение с текстом ошибки.
+        try:
+            start = os.path.expanduser("~")
+            for cand in (os.path.expanduser("~/Downloads"),
+                         "/storage/emulated/0/Download",
+                         "/storage/emulated/0/DCIM/Camera",
+                         "/storage/emulated/0/Pictures",
+                         os.path.expanduser("~/Documents"),
+                         os.path.expanduser("~")):
+                if cand and os.path.isdir(cand):
+                    start = cand
+                    break
+            from kivy.uix.filechooser import FileChooserListView
+            fc = FileChooserListView(path=start, size_hint=(1, None),
+                                     height=dp(300))
+        except Exception as e:
+            traceback.print_exc()
+            self.set_conn("Не удалось открыть выбор файлов: " + repr(e)[:80],
+                          "bad")
+            return
 
         def _go(p):
             try:
@@ -700,7 +717,15 @@ class ComposeMixin:
         if not os.path.isfile(path):
             self.set_conn("Это папка, а не файл", "warn")
             return
-        size = os.path.getsize(path)
+        try:
+            size = os.path.getsize(path)
+        except Exception as e:
+            self.set_conn("Файл недоступен: " + repr(e)[:60], "warn")
+            return
+        self._file_confirm_ui(path, size)
+
+    def _file_confirm_ui(self, path, size):
+        """v3.5.43: общий экран подтверждения (файл с диска и из SAF-пикера)."""
         if size > FILE_MAX:
             self.set_conn("Файл больше %s — не отправить"
                           % human_size(FILE_MAX), "warn")
@@ -717,6 +742,112 @@ class ComposeMixin:
         row.add_widget(self._modal_btn("Отмена", GRAY_BTN,
                                        lambda i: self.close_modal()))
         self._show_modal("Отправить файл?", [info, row])
+
+    def _android_pick_file(self):
+        """v3.5.43: системный диалог Android (SAF, ACTION_OPEN_DOCUMENT).
+        Scoped storage (Android 11+) прячет файлы от Kivy-FileChooser — видны
+        только папки. SAF работает на всех версиях: пользователь выбирает файл
+        сам, мы копируем его в кэш приложения и шлём как обычный файл."""
+        try:
+            from hearyou.audio import _JavaBytes, _jni
+            autoclass, ja = _jni()
+            import android.activity as _aact
+        except Exception as e:
+            self.set_conn("Выбор файла недоступен: " + str(e)[:60], "bad")
+            return
+        activity = None
+        for cls in ("org.kivy.android.PythonActivity",
+                    "ru.iiec.pydroid3.PydroidActivity",
+                    "ru.iiec.pydroid3.MainActivity"):
+            try:
+                activity = getattr(autoclass(cls), "mActivity", None)
+            except Exception:
+                activity = None
+            if activity is not None:
+                break
+        if activity is None:
+            self.set_conn("Android-activity не найдена", "bad")
+            return
+        Intent = autoclass("android.content.Intent")
+        it = Intent(Intent.ACTION_OPEN_DOCUMENT)
+        it.setType("*/*")
+        it.addCategory(Intent.CATEGORY_OPENABLE)
+
+        def _res(req, res_code, data):
+            try:
+                _aact.unbind(on_activity_result=_res)
+            except Exception:
+                pass
+            if res_code != -1 or data is None:
+                self.set_conn("Файл не выбран", "warn")
+                return
+            self.set_conn("Читаю файл…", "")
+            threading.Thread(target=self._saf_copy_worker,
+                             args=(autoclass, ja, activity, data.getData()),
+                             name="hy-saf-copy", daemon=True).start()
+
+        _aact.bind(on_activity_result=_res)
+        try:
+            activity.startActivityForResult(it, 4244)
+        except Exception as e:
+            traceback.print_exc()
+            try:
+                _aact.unbind(on_activity_result=_res)
+            except Exception:
+                pass
+            self.set_conn("Диалог выбора не открылся: " + str(e)[:60], "bad")
+
+    def _saf_copy_worker(self, autoclass, ja, activity, uri):
+        """v3.5.43: копия content:// URI в кэш приложения (в фоне), затем
+        стандартное подтверждение отправки. Имя файла — из OpenableColumns."""
+        try:
+            jb = _JavaBytes(autoclass, ja)
+            resolver = activity.getContentResolver()
+            name = None
+            try:
+                cur = resolver.query(uri, None, None, None, None)
+                if cur is not None:
+                    try:
+                        if cur.moveToFirst():
+                            col = (autoclass("android.provider.OpenableColumns")
+                                   .DISPLAY_NAME)
+                            idx = cur.getColumnIndex(col)
+                            if idx >= 0:
+                                name = cur.getString(idx)
+                    finally:
+                        cur.close()
+            except Exception:
+                name = None
+            name = os.path.basename(str(name or ""))[:80] or "file"
+            cache = str(activity.getCacheDir().getAbsolutePath())
+            out_dir = os.path.join(cache, "pick")
+            os.makedirs(out_dir, exist_ok=True)
+            out_path = os.path.join(out_dir, name)
+            inp = resolver.openInputStream(uri)
+            try:
+                buf = jb.make(49152)
+                with open(out_path, "wb") as f:
+                    while True:
+                        try:
+                            n = inp.read(buf, 0, 49152)
+                        except Exception:
+                            n = -1
+                        if n <= 0:
+                            break
+                        f.write(jb.captured(buf, n))
+            finally:
+                try:
+                    inp.close()
+                except Exception:
+                    pass
+            size = os.path.getsize(out_path)
+            Clock.schedule_once(
+                lambda dt, p=out_path, s=size: self._file_confirm_ui(p, s))
+        except Exception as e:
+            traceback.print_exc()
+            Clock.schedule_once(
+                lambda dt, m="Файл не скопировался: " + str(e)[:60]:
+                    self.set_conn(m, "bad"))
 
     def _file_send(self, path):
         self.close_modal()

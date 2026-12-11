@@ -586,11 +586,19 @@ def vm_record_worker(st):
             # наш клиент. API 29+: общий выключатель микрофона (шторка/Настройки →
             # Конфиденциальность → Микрофон) даёт ИМЕННО эту картину: разрешение
             # выдано, запись идёт, ошибок нет, но все источники возвращают нули
-            # (isClientSilenced() == True).
+            # (isClientSilenced() == True). v3.5.43: статус трёхпозиционный
+            # (yes/no/nd — «не удалось спросить», например Android < 10), плюс
+            # версия Android — для точного разбора по скриншоту.
             try:
                 cfg = rec.getActiveRecordingConfiguration()
-                if cfg is not None and cfg.isClientSilenced():
-                    st["mic_silenced"] = True
+                st["silenced"] = ("yes" if (cfg is not None
+                                            and cfg.isClientSilenced())
+                                  else "no")
+            except Exception:
+                st["silenced"] = "nd"
+            try:
+                st["android_ver"] = str(
+                    autoclass("android.os.Build$VERSION").RELEASE)
             except Exception:
                 pass
             try:
@@ -606,14 +614,21 @@ def vm_record_worker(st):
     # ГС «без голоса» = источник микрофона молчит (диагностика).
     if st["pcm"] and st["pcm"].count(0) == len(st["pcm"]) and not st.get("err"):
         # v3.5.42: ровные нули при живой записи = система глушит микрофон.
-        if st.get("mic_silenced"):
+        if st.get("silenced") == "yes":
             st["err"] = ("Микрофон заблокирован Android: выключен общий доступ "
                          "к микрофону. Включи его в шторке быстр. настроек или "
                          "Настройки → Конфиденциальность → Микрофон")
         else:
+            # v3.5.43: весь пул источников мёртв, но система НЕ признаёт глушение
+            # — значит либо блокировка уровня прошивки, либо глюк аудио-HAL.
+            # Самое частое лечение по гайдам — перезагрузка телефона.
             st["err"] = ("Микрофон даёт тишину (источник "
                          + (src_name if src_name else "?")
-                         + "; пики пробы " + (peaks if peaks else "?") + ")")
+                         + "; пики пробы " + (peaks if peaks else "?")
+                         + "; Android " + str(st.get("android_ver") or "?")
+                         + ", silenced=" + str(st.get("silenced") or "nd")
+                         + "). Проверь Диктофоном телефона: если и он пишет "
+                           "тишину — перезагрузи телефон и повтори")
 
 
 def _speed_resample(frames, speed):
