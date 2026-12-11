@@ -801,6 +801,7 @@ class ComposeMixin:
         """v3.5.43: копия content:// URI в кэш приложения (в фоне), затем
         стандартное подтверждение отправки. Имя файла — из OpenableColumns."""
         try:
+            from hearyou.audio import _JavaBytes
             jb = _JavaBytes(autoclass, ja)
             resolver = activity.getContentResolver()
             name = None
