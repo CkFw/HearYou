@@ -1331,7 +1331,12 @@ class ComposeMixin:
             if sdk >= 29:
                 try:
                     ContentValues = autoclass("android.content.ContentValues")
-                    MediaStore = autoclass("android.provider.MediaStore")
+                    # v3.5.47: вложенный java-класс в pyjnius достаётся ТОЛЬКО
+                    # через autoclass c "$". Обращение MediaStore.Downloads
+                    # бросало AttributeError, откатывало на file://-путь — и
+                    # файлы как не открывались, так и не открывались.
+                    MediaStoreDL = autoclass(
+                        "android.provider.MediaStore$Downloads")
                     Environment = autoclass("android.os.Environment")
                     act = autoclass("org.kivy.android.PythonActivity").mActivity
                     cr = act.getContentResolver()
@@ -1340,8 +1345,7 @@ class ComposeMixin:
                     vals.put("mime_type", _mime)
                     vals.put("relative_path",
                              Environment.DIRECTORY_DOWNLOADS + "/HearYou")
-                    uri = cr.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI,
-                                    vals)
+                    uri = cr.insert(MediaStoreDL.EXTERNAL_CONTENT_URI, vals)
                     if uri is not None:
                         out = cr.openOutputStream(uri)
                         try:

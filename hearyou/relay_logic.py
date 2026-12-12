@@ -743,6 +743,14 @@ class RelayMixin:
                 _v = getattr(self, "mqtt_voice", None)
                 if _v is not None and _v.connected:
                     _conn = _v
+                elif channel == "video":
+                    # v3.5.47: кадры видео НЕ фолбэкают на основную линию, пока
+                    # голосовая переподключается. Фолбэк снова забивал основной
+                    # сокет видеопачками — брокер рвал ОСНОВНУЮ линию, замирало
+                    # всё (и вебка «поработала 3 с и зависла», и файлы с дырами).
+                    # Кадры честно выбрасываются на 1-2 с реконнекта голосовой
+                    # линии (pump переподключается за ~1 с), а голос/тексты живут.
+                    raise RuntimeError("голосовая линия не готова")
             _conn.publish(
                 MQTT_PREFIX + "/room/" + room_id(self.my_nick, nick),
                 json.dumps(env).encode("utf-8"), qos=qos)
