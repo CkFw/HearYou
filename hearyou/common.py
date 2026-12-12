@@ -16,7 +16,7 @@ import struct
 import sys
 import threading
 import time
-VERSION = "3.5.43"
+VERSION = "3.5.44"
 
 PROTO = "hearyou/v1"
 NICK_RE = re.compile(r"^[a-z0-9_-]{3,20}$")

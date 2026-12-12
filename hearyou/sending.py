@@ -847,6 +847,36 @@ class FileMixin:
                 threading.Thread(target=_file_resend_worker, name="hy-file-resend",
                                  args=(st, miss), daemon=True).start()
 
+    def _file_rx_repair(self, st):
+        """v3.5.44: авто-починка принятого файла: контрольная сумма не сошлась —
+        запрашиваем ВСЕ чанки заново и перезаписываем .part целиком (одна попытка
+        на файл; вторая неудача = честный «файл повреждён»)."""
+        try:
+            st["fh"] = open(st["part"], "r+b")
+        except Exception:
+            return False
+        st["seqs"] = set()
+        st["pct"] = 0.0
+        st["fix_tries"] = st.get("fix_tries", 0) + 1
+        st["state"] = "rx"
+        self.post(self.app.on_file_progress, st["ts"], "rx", 0.0, st["name"])
+        self.post(self.app.set_conn,
+                  "Файл дошёл с ошибками — дозапрашиваю целиком…", "warn")
+        missing = list(range(st["n"]))
+        for off in range(0, len(missing), 256):
+            try:
+                self.send_peer(st["key"], "file",
+                               {"a": "nack", "id": st["fid"],
+                                "miss": missing[off:off + 256]}, qos=1)
+            except Exception:
+                pass
+        # старый сторож скорее всего ещё жив (видит state="rx" и продолжит сам);
+        # если уже вышел — поднимаем нового
+        if not st.get("wd_alive"):
+            threading.Thread(target=self._file_rx_watchdog,
+                             args=(st,), daemon=True).start()
+        return True
+
     def _file_on_chunk(self, pid, fid, v):
         st = self.file_rx.get(fid)
         if st is None or st["key"] != pid or st["state"] != "rx":
@@ -894,6 +924,10 @@ class FileMixin:
                 except Exception:
                     ok = False
             if not ok:
+                # v3.5.44: сначала одна авто-починка — перезапрашиваем файл целиком;
+                # только если и она не помогла — честный «файл повреждён»
+                if st.get("fix_tries", 0) < 1 and self._file_rx_repair(st):
+                    return
                 # v3.2.7: сумма не сошлась — файл битый, честно сообщаем
                 try:
                     os.remove(st["part"])
@@ -907,6 +941,12 @@ class FileMixin:
                           "Файл повреждён при передаче — попроси отправить "
                           "заново", "bad")
                 return
+            if not st.get("sha"):
+                # v3.5.44: отправитель не дал контрольную сумму — сохранено БЕЗ
+                # проверки; предупреждаем, чтобы не списывать битые файлы на канал
+                self.post(self.app.set_conn,
+                          "Файл принят без проверки целостности (у отправителя "
+                          "старая версия — обнови её)", "warn")
             self._rx_meta_drop(st["part"])
             try:
                 os.replace(st["part"],
