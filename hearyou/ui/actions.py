@@ -1313,25 +1313,78 @@ class ComposeMixin:
                     opened = False
         else:
             # Android: Intent ACTION_VIEW.
+            # v3.5.46: file:// на файл из приватного хранилища приложения
+            # (/data/data/...) другие приложения открыть не могут — viewer
+            # показывал ошибку/пустоту, что выглядело как «файл битый».
+            # Сам файл при этом доходит целым (sha256 сходится).
+            # Поэтому: копируем файл в MediaStore.Downloads (API 29+, вставки
+            # своего приложения разрешений не требуют) и открываем content://
+            # URI с FLAG_GRANT_READ_URI_PERMISSION. На старых API — прежний
+            # file://-путь, при любом сбое — модалка с «Скопировать путь».
             try:
-                # Android 7+ (API 24) кидает FileUriExposedException на file://
-                # Intent — без этого звонок просмотрщика валит приложение.
                 BuildV = autoclass("android.os.Build$VERSION")
-                if int(BuildV.SDK_INT) >= 24:
-                    StrictMode = autoclass("android.os.StrictMode")
-                    VmPolicy = autoclass("android.os.StrictMode$VmPolicy")
-                    StrictMode.setVmPolicy(VmPolicy.LAX)
+                sdk = int(BuildV.SDK_INT)
+            except Exception:
+                sdk = 0
+            _mime = FILE_MIME.get(ext, "*/*")
+            content_uri = None
+            if sdk >= 29:
+                try:
+                    ContentValues = autoclass("android.content.ContentValues")
+                    MediaStore = autoclass("android.provider.MediaStore")
+                    Environment = autoclass("android.os.Environment")
+                    act = autoclass("org.kivy.android.PythonActivity").mActivity
+                    cr = act.getContentResolver()
+                    vals = ContentValues()
+                    vals.put("_display_name", os.path.basename(path))
+                    vals.put("mime_type", _mime)
+                    vals.put("relative_path",
+                             Environment.DIRECTORY_DOWNLOADS + "/HearYou")
+                    uri = cr.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                                    vals)
+                    if uri is not None:
+                        out = cr.openOutputStream(uri)
+                        try:
+                            with open(path, "rb") as f:
+                                while True:
+                                    _b = f.read(65536)
+                                    if not _b:
+                                        break
+                                    out.write(_b)
+                            out.flush()
+                        finally:
+                            try:
+                                out.close()
+                            except Exception:
+                                pass
+                        content_uri = uri
+                except Exception:
+                    traceback.print_exc()
+                    content_uri = None
+            try:
                 Intent = autoclass("android.content.Intent")
                 Uri = autoclass("android.net.Uri")
                 it = Intent(Intent.ACTION_VIEW)
-                it.setDataAndType(Uri.parse("file://" + path),
-                                  FILE_MIME.get(ext, "*/*"))
-                # FLAG_ACTIVITY_NEW_TASK | FLAG_GRANT_READ_URI_PERMISSION
-                it.addFlags(0x10000001)
+                if content_uri is not None:
+                    it.setDataAndType(content_uri, _mime)
+                    # FLAG_ACTIVITY_NEW_TASK | FLAG_GRANT_READ_URI_PERMISSION
+                    it.addFlags(0x10000001)
+                else:
+                    # fallback: старый file://-путь (MediaStore не удался или
+                    # API < 29). Android 7+ (API 24) кидает
+                    # FileUriExposedException на file:// Intent — без StrictMode
+                    # LAX вызов просмотрщика валит приложение.
+                    if sdk >= 24:
+                        StrictMode = autoclass("android.os.StrictMode")
+                        VmPolicy = autoclass("android.os.StrictMode$VmPolicy")
+                        StrictMode.setVmPolicy(VmPolicy.LAX)
+                    it.setDataAndType(Uri.parse("file://" + path), _mime)
+                    it.addFlags(0x10000001)
                 autoclass("org.kivy.android.PythonActivity") \
                     .mActivity.startActivity(it)
                 opened = True
             except Exception:
+                traceback.print_exc()
                 opened = False
         if opened:
             self.close_modal()
