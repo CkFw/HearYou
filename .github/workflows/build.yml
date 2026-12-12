@@ -123,6 +123,10 @@ jobs:
       - name: Build APK
         env:
           BUILDOZER_ALLOW_ROOT: '1'
+          # v3.5.45: в контейнере CMake 4, а рецепты (libjpeg-turbo у pillow и др.)
+          # заявляют cmake_minimum_required < 3.5 — CMake 4 это фатальная ошибка.
+          # Официальный обход: разрешить старую политику через переменную окружения.
+          CMAKE_POLICY_VERSION_MINIMUM: '3.5'
         run: buildozer android debug
 
       # v3.5.44: переподписываем APK стабильным ключом из репозитория, чтобы
