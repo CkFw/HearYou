@@ -126,7 +126,8 @@ jobs:
       - name: Downgrade CMake to 3.x
         run: |
           cmake --version | head -1
-          curl -fsSL https://github.com/Kitware/CMake/releases/download/v3.29.6/cmake-3.29.6-linux-x86_64.tar.gz -o /tmp/cmake3.tgz
+          # в контейнере нет curl — качаем питоном (как в шаге Pre-install SDK)
+          python3 -c "import urllib.request; urllib.request.urlretrieve('https://github.com/Kitware/CMake/releases/download/v3.29.6/cmake-3.29.6-linux-x86_64.tar.gz', '/tmp/cmake3.tgz')"
           mkdir -p /opt/cmake3
           tar xzf /tmp/cmake3.tgz -C /opt/cmake3 --strip-components=1
           mv /usr/bin/cmake /usr/bin/cmake4 || true
