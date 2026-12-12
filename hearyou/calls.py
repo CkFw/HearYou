@@ -1127,6 +1127,10 @@ class CallMixin:
                 pass
             cam_id = 0
             front = False
+            # v3.5.46: orientation выбранной камеры — на его основе считаем поворот.
+            # Жёсткий ROTATE_270 давал «верх тормашкой» на устройствах, где у
+            # фронталки orientation = 270 (требуется ROTATE_90).
+            orient = 90
             try:
                 n = Camera.getNumberOfCameras()
                 for i in range(n):
@@ -1135,6 +1139,10 @@ class CallMixin:
                     if info.facing == CameraInfo.CAMERA_FACING_FRONT:
                         cam_id = i
                         front = True
+                        try:
+                            orient = int(info.orientation)
+                        except Exception:
+                            pass
                         break
             except Exception:
                 pass
@@ -1255,7 +1263,15 @@ class CallMixin:
                     if PILImage is not None:
                         try:
                             im = PILImage.open(io.BytesIO(jpeg))
-                            im = im.transpose(PILImage.ROTATE_270)
+                            # v3.5.46: поворот по orientation камеры (90->270 CW,
+                            # 180->180, 270->90 CW), а не жёсткий ROTATE_270.
+                            _ro = orient % 360
+                            if _ro == 180:
+                                im = im.transpose(PILImage.ROTATE_180)
+                            elif _ro == 270:
+                                im = im.transpose(PILImage.ROTATE_90)
+                            elif _ro != 0:
+                                im = im.transpose(PILImage.ROTATE_270)
                             if front:
                                 im = im.transpose(PILImage.FLIP_LEFT_RIGHT)
                             ob = io.BytesIO()

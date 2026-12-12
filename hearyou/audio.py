@@ -1434,6 +1434,14 @@ class _JavaBytes:
     def __init__(self, autoclass, jarray):
         self._jarray = jarray
         self._Refl = self._ByteCls = self._ShortCls = self._Arrays = None
+        # v3.5.46: java.nio для bulk-конвертации short[] -> bytes (3 JNI-вызова
+        # вместо поэлементного перебора, который не успевал за 20 мс кадром).
+        self._BB = self._BO = None
+        try:
+            self._BB = autoclass("java.nio.ByteBuffer")
+            self._BO = autoclass("java.nio.ByteOrder")
+        except Exception:
+            pass
         if jarray is None:
             Byte = autoclass("java.lang.Byte")
             Short = autoclass("java.lang.Short")
@@ -1469,6 +1477,19 @@ class _JavaBytes:
         на части прошивок именно он возвращает реальные данные, а byte[] — нули.
         """
         if self._jarray is not None:
+            # v3.5.46: bulk через java.nio.ByteBuffer — 3 JNI-вызова (allocate,
+            # put, array) вместо ~320 поэлементных обращений к jarray.
+            # Прежний `array.array("h", buf[:got])` итерировал short[] по одному
+            # элементу (~50 мс на кадр 20 мс) — python-поток не успевал читать
+            # AudioRecord, внутренний буфер переполнялся и терялось до 60%
+            # сэмплов (ГС «12 секунд, слышно 5»).
+            if self._BB is not None:
+                try:
+                    bb = self._BB.allocate(got * 2).order(self._BO.LITTLE_ENDIAN)
+                    bb.asShortBuffer().put(buf, 0, got)
+                    return bytes(bb.array())
+                except Exception:
+                    pass
             return array.array("h", buf[:got]).tobytes()
         raw = self._Arrays.copyOf(buf, got)
         if isinstance(raw, (bytes, bytearray)):
