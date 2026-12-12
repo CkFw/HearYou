@@ -1163,6 +1163,17 @@ class CallMixin:
                 else (VID_W * VID_H * 3 // 2)
             cb = _PrevCb()
 
+            # v3.5.48: SurfaceTexture создаём ОДИН раз и держим ссылку до конца
+            # захвата. Раньше он создавался inline внутри setPreviewTexture —
+            # pyjnius-обёртку прибирал GC, java-объект финализировался, BufferQueue
+            # «abandoned» — и камера замолкала через 1-3 с (классический баг
+            # «keep a reference to your SurfaceTexture» по гайдам).
+            stex = None
+            try:
+                stex = SurfaceTexture(0)
+            except Exception:
+                stex = None
+
             # v3.5.44: открытие/настройка камеры вынесена в функцию — её же использует
             # сторожевой таймер при зависании превью (повторное открытие).
             def _open_cam():
@@ -1176,7 +1187,8 @@ class CallMixin:
                     pass
                 c.setParameters(pr)
                 try:
-                    c.setPreviewTexture(SurfaceTexture(0))
+                    if stex is not None:
+                        c.setPreviewTexture(stex)
                 except Exception:
                     pass
                 c.setPreviewCallbackWithBuffer(cb)

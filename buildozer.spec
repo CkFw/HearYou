@@ -21,7 +21,7 @@ android.api = 34
 android.archs = arm64-v8a, armeabi-v7a
 android.accept_sdk_license = True
 android.skip_update = True
-android.permissions = INTERNET,RECORD_AUDIO,CAMERA,FOREGROUND_SERVICE,FOREGROUND_SERVICE_MEDIA_PROJECTION
+android.permissions = INTERNET,RECORD_AUDIO,CAMERA,WRITE_EXTERNAL_STORAGE,FOREGROUND_SERVICE,FOREGROUND_SERVICE_MEDIA_PROJECTION
 
 # стабильный релиз python-for-android: в master сломана установка pyjnius
 p4a.branch = v2024.01.21

@@ -1281,6 +1281,10 @@ class ComposeMixin:
     def _file_open_external(self, path, name, ext):
         """Видео/документы: системный плеер/просмотрщик; иначе путь."""
         opened = False
+        # v3.5.48: инициализируем ДО ветки Android — модалка внизу общая, без этого
+        # на ПК был бы NameError.
+        saved_pub = ""   # куда скопировали файл (подсказка в модалке)
+        open_err = ""    # текст ошибки открытия (в модалке)
         android = False
         try:
             from jnius import autoclass
@@ -1365,6 +1369,29 @@ class ComposeMixin:
                 except Exception:
                     traceback.print_exc()
                     content_uri = None
+            if content_uri is None:
+                # v3.5.48: Android < 10 — MediaStore.Downloads нет. Копируем файл
+                # напрямую в Download/HearYou (нужен WRITE_EXTERNAL_STORAGE,
+                # запрашиваем в main.py; на Android 10+ прямой путь запрещён
+                # scoped storage — упадёт в except и оставим как есть).
+                try:
+                    Environment = autoclass("android.os.Environment")
+                    ddir = os.path.join(
+                        str(Environment.getExternalStoragePublicDirectory(
+                            Environment.DIRECTORY_DOWNLOADS).getAbsolutePath()),
+                        "HearYou")
+                    os.makedirs(ddir, exist_ok=True)
+                    dpath = os.path.join(ddir, os.path.basename(path))
+                    with open(path, "rb") as f1, open(dpath, "wb") as f2:
+                        while True:
+                            _b = f1.read(65536)
+                            if not _b:
+                                break
+                            f2.write(_b)
+                    saved_pub = dpath
+                except Exception:
+                    traceback.print_exc()
+                    saved_pub = ""
             try:
                 Intent = autoclass("android.content.Intent")
                 Uri = autoclass("android.net.Uri")
@@ -1374,22 +1401,40 @@ class ComposeMixin:
                     # FLAG_ACTIVITY_NEW_TASK | FLAG_GRANT_READ_URI_PERMISSION
                     it.addFlags(0x10000001)
                 else:
-                    # fallback: старый file://-путь (MediaStore не удался или
-                    # API < 29). Android 7+ (API 24) кидает
+                    # fallback: file://-путь — на Android < 10 это копия в
+                    # Download/HearYou (чужие приложения её читают), иначе
+                    # приватный путь. Android 7+ (API 24) кидает
                     # FileUriExposedException на file:// Intent — без StrictMode
                     # LAX вызов просмотрщика валит приложение.
                     if sdk >= 24:
                         StrictMode = autoclass("android.os.StrictMode")
                         VmPolicy = autoclass("android.os.StrictMode$VmPolicy")
                         StrictMode.setVmPolicy(VmPolicy.LAX)
-                    it.setDataAndType(Uri.parse("file://" + path), _mime)
+                    it.setDataAndType(Uri.parse("file://" + (saved_pub or path)),
+                                      _mime)
                     it.addFlags(0x10000001)
                 autoclass("org.kivy.android.PythonActivity") \
                     .mActivity.startActivity(it)
                 opened = True
-            except Exception:
+            except Exception as _e:
                 traceback.print_exc()
-                opened = False
+                open_err = str(_e)[:120]
+                # v3.5.48: нет приложения под этот mime (ActivityNotFoundException)
+                # — второй заход с "*/*", чтобы Android сам показал «Открыть с
+                # помощью».
+                try:
+                    it2 = Intent(Intent.ACTION_VIEW)
+                    it2.setDataAndType(
+                        content_uri if content_uri is not None
+                        else Uri.parse("file://" + (saved_pub or path)),
+                        "*/*")
+                    it2.addFlags(0x10000001)
+                    autoclass("org.kivy.android.PythonActivity") \
+                        .mActivity.startActivity(it2)
+                    opened = True
+                except Exception as _e2:
+                    open_err = str(_e2)[:120]
+                    opened = False
         if opened:
             self.close_modal()
             self.set_conn("Открываю: " + name, "ok")
@@ -1397,9 +1442,17 @@ class ComposeMixin:
         from kivy.core.clipboard import Clipboard
         info = status_label()
         info.color = TXT
-        info.text = ("[color=" + TXT_MUTED_HEX + "]Открыть системным средством "
-                     "не удалось. Файл сохранён:[/color]\n"
-                     "[color=" + FG + "]" + esc(short_path(path)) + "[/color]")
+        txt = ("[color=" + TXT_MUTED_HEX + "]Открыть системным средством "
+               "не удалось. Файл сохранён:[/color]\n"
+               "[color=" + FG + "]" + esc(short_path(path)) + "[/color]")
+        # v3.5.48: показываем, куда скопировали копию в Загрузках (Android < 10)
+        # и реальную ошибку — по ней видно, что именно не сработало.
+        if saved_pub:
+            txt += ("\n[color=" + TXT_MUTED_HEX + "]Копия в Загрузках: [/color]"
+                    "[color=" + FG + "]" + esc(short_path(saved_pub)) + "[/color]")
+        if open_err:
+            txt += "\n[color=" + WARN + "]" + esc(open_err) + "[/color]"
+        info.text = txt
 
         def _copy(i):
             Clipboard.copy(path)
