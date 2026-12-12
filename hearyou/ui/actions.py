@@ -629,23 +629,55 @@ class ComposeMixin:
                           "warn")
             return
         self._live_pulse("file")
-        start = os.path.expanduser("~")
-        for cand in (os.path.expanduser("~/Downloads"),
-                     "/storage/emulated/0/Download",
-                     "/storage/emulated/0/DCIM/Camera",
-                     "/storage/emulated/0/Pictures",
-                     os.path.expanduser("~/Documents"),
-                     os.path.expanduser("~")):
-            if cand and os.path.isdir(cand):
-                start = cand
-                break
+        # v3.5.43: на Android — системный SAF-диалог (ACTION_OPEN_DOCUMENT).
+        # Scoped storage Android 11+ прячет файлы общего хранилища от обычного
+        # listdir (Kivy-FileChooser показывает только папки), а SAF даёт доступ
+        # к любому файлу, который пользователь выберет сам. Выбранный файл
+        # копируем в кэш приложения и дальше шлём как обычный файл с диска.
         try:
-            from kivy.uix.filechooser import FileChooserListView
+            from kivy.utils import platform as _plat
         except Exception:
-            self.set_conn("Не удалось открыть выбор файлов", "bad")
+            _plat = ""
+        if _plat == "android":
+            self._android_pick_file()
             return
-        fc = FileChooserListView(path=start, size_hint=(1, None),
-                                 height=dp(300))
+        # v3.5.44: на ПК сначала открываем СИСТЕМНЫЙ диалог ОС (настоящий проводник
+        # Windows / zenity в Linux), как просил пользователь; Kivy-выборщик остаётся
+        # запасным вариантом, если системного диалога нет.
+        native = self._native_pick_file()
+        if native == "__cancel__":
+            self.set_conn("Файл не выбран", "warn")
+            return
+        if native:
+            try:
+                size = os.path.getsize(native)
+            except Exception as e:
+                self.set_conn("Файл недоступен: " + repr(e)[:60], "warn")
+                return
+            self._file_confirm_ui(native, size)
+            return
+        # v3.5.43: ПК — строительство диалога больше не может уронить приложение:
+        # любой сбой внутри FileChooser раньше гасил процесс молча (exe без
+        # консоли). Теперь вместо краха — понятное сообщение с текстом ошибки.
+        try:
+            start = os.path.expanduser("~")
+            for cand in (os.path.expanduser("~/Downloads"),
+                         "/storage/emulated/0/Download",
+                         "/storage/emulated/0/DCIM/Camera",
+                         "/storage/emulated/0/Pictures",
+                         os.path.expanduser("~/Documents"),
+                         os.path.expanduser("~")):
+                if cand and os.path.isdir(cand):
+                    start = cand
+                    break
+            from kivy.uix.filechooser import FileChooserListView
+            fc = FileChooserListView(path=start, size_hint=(1, None),
+                                     height=dp(300))
+        except Exception as e:
+            traceback.print_exc()
+            self.set_conn("Не удалось открыть выбор файлов: " + repr(e)[:80],
+                          "bad")
+            return
 
         def _go(p):
             try:
@@ -700,7 +732,15 @@ class ComposeMixin:
         if not os.path.isfile(path):
             self.set_conn("Это папка, а не файл", "warn")
             return
-        size = os.path.getsize(path)
+        try:
+            size = os.path.getsize(path)
+        except Exception as e:
+            self.set_conn("Файл недоступен: " + repr(e)[:60], "warn")
+            return
+        self._file_confirm_ui(path, size)
+
+    def _file_confirm_ui(self, path, size):
+        """v3.5.43: общий экран подтверждения (файл с диска и из SAF-пикера)."""
         if size > FILE_MAX:
             self.set_conn("Файл больше %s — не отправить"
                           % human_size(FILE_MAX), "warn")
@@ -717,6 +757,224 @@ class ComposeMixin:
         row.add_widget(self._modal_btn("Отмена", GRAY_BTN,
                                        lambda i: self.close_modal()))
         self._show_modal("Отправить файл?", [info, row])
+
+    def _native_pick_file(self):
+        """v3.5.44: системный диалог выбора файла на ПК (нативный проводник ОС).
+
+        Возвращает путь, "__cancel__" (пользователь отказался) или None (системного
+        диалога нет — тогда вызывающий код откроет Kivy-выборщик).
+        """
+        try:
+            from kivy.utils import platform as _plat
+        except Exception:
+            _plat = ""
+        if _plat == "win":
+            try:
+                return self._win_pick_file()
+            except Exception:
+                traceback.print_exc()
+                return None
+        if _plat == "linux":
+            try:
+                import subprocess
+                r = subprocess.run(
+                    ["zenity", "--file-selection", "--title=Выбрать файл"],
+                    capture_output=True, text=True, timeout=3600)
+                p = (r.stdout or "").strip()
+                if r.returncode == 0 and p:
+                    return p
+                if r.returncode == 1:
+                    return "__cancel__"   # пользователь закрыл диалог
+                return None
+            except Exception:
+                return None
+        return None
+
+    def _win_pick_file(self):
+        """v3.5.44: Windows — диалог «Открыть» из comdlg32 (тот самый проводник).
+
+        Чистый ctypes, без сторонних пакетов. Блокирует поток UI до закрытия
+        диалога — это нормальное поведение модального окна."""
+        import ctypes
+        from ctypes import wintypes
+
+        class OPENFILENAMEW(ctypes.Structure):
+            _fields_ = [
+                ("lStructSize", wintypes.DWORD),
+                ("hwndOwner", wintypes.HWND),
+                ("hInstance", wintypes.HINSTANCE),
+                ("lpstrFilter", wintypes.LPCWSTR),
+                ("lpstrCustomFilter", wintypes.LPWSTR),
+                ("nMaxCustFilter", wintypes.DWORD),
+                ("nFilterIndex", wintypes.DWORD),
+                ("lpstrFile", wintypes.LPWSTR),
+                ("nMaxFile", wintypes.DWORD),
+                ("lpstrFileTitle", wintypes.LPWSTR),
+                ("nMaxFileTitle", wintypes.DWORD),
+                ("lpstrInitialDir", wintypes.LPCWSTR),
+                ("lpstrTitle", wintypes.LPCWSTR),
+                ("Flags", wintypes.DWORD),
+                ("nFileOffset", wintypes.WORD),
+                ("nFileExtension", wintypes.WORD),
+                ("lpstrDefExt", wintypes.LPCWSTR),
+                ("lCustData", wintypes.LPVOID),
+                ("lpfnHook", wintypes.LPVOID),
+                ("lpTemplateName", wintypes.LPCWSTR),
+            ]
+
+        OFN_EXPLORER = 0x00080000
+        OFN_FILEMUSTEXIST = 0x00001000
+        OFN_HIDEREADONLY = 0x00000004
+        OFN_NOCHANGEDIR = 0x00000008
+
+        # v3.5.45: диалог открывается в ОТДЕЛЬНОМ потоке. Раньше GetOpenFileNameW
+        # крутил модальное окно прямо в потоке рендера Kivy (SDL/GL) — у части
+        # машин это роняло exe при нажатии «Файл». Паттерн «диалог в worker-потоке»
+        # штатный: диалог живёт в своём message loop, UI-поток просто ждёт результат.
+        res = [None]
+        ev = threading.Event()
+
+        def _dlg():
+            try:
+                buf = ctypes.create_unicode_buffer(32768)
+                start = os.path.expanduser("~")
+                for cand in (os.path.expanduser("~/Downloads"),
+                             os.path.expanduser("~/Documents"), start):
+                    if os.path.isdir(cand):
+                        start = cand
+                        break
+                fn = OPENFILENAMEW()
+                fn.lStructSize = ctypes.sizeof(OPENFILENAMEW)
+                fn.lpstrFilter = "Все файлы\0*.*\0\0"
+                fn.lpstrFile = ctypes.cast(buf, wintypes.LPWSTR)
+                fn.nMaxFile = len(buf)
+                fn.lpstrInitialDir = start
+                fn.lpstrTitle = "Выбрать файл для отправки"
+                fn.Flags = (OFN_EXPLORER | OFN_FILEMUSTEXIST
+                            | OFN_HIDEREADONLY | OFN_NOCHANGEDIR)
+                ok = ctypes.windll.comdlg32.GetOpenFileNameW(ctypes.byref(fn))
+                if ok:
+                    res[0] = buf.value or None
+                # 0 без кода ошибки (CommDlgExtendedError() == 0) = «Отмена»
+                elif ctypes.windll.comdlg32.CommDlgExtendedError() == 0:
+                    res[0] = "__cancel__"
+            except Exception:
+                traceback.print_exc()
+                res[0] = None
+            finally:
+                ev.set()
+
+        threading.Thread(target=_dlg, name="hy-filedlg",
+                         daemon=True).start()
+        ev.wait(timeout=3600.0)
+        return res[0]
+
+    def _android_pick_file(self):
+        """v3.5.43: системный диалог Android (SAF, ACTION_OPEN_DOCUMENT).
+        Scoped storage (Android 11+) прячет файлы от Kivy-FileChooser — видны
+        только папки. SAF работает на всех версиях: пользователь выбирает файл
+        сам, мы копируем его в кэш приложения и шлём как обычный файл."""
+        try:
+            from hearyou.audio import _JavaBytes, _jni
+            autoclass, ja = _jni()
+            import android.activity as _aact
+        except Exception as e:
+            self.set_conn("Выбор файла недоступен: " + str(e)[:60], "bad")
+            return
+        activity = None
+        for cls in ("org.kivy.android.PythonActivity",
+                    "ru.iiec.pydroid3.PydroidActivity",
+                    "ru.iiec.pydroid3.MainActivity"):
+            try:
+                activity = getattr(autoclass(cls), "mActivity", None)
+            except Exception:
+                activity = None
+            if activity is not None:
+                break
+        if activity is None:
+            self.set_conn("Android-activity не найдена", "bad")
+            return
+        Intent = autoclass("android.content.Intent")
+        it = Intent(Intent.ACTION_OPEN_DOCUMENT)
+        it.setType("*/*")
+        it.addCategory(Intent.CATEGORY_OPENABLE)
+
+        def _res(req, res_code, data):
+            try:
+                _aact.unbind(on_activity_result=_res)
+            except Exception:
+                pass
+            if res_code != -1 or data is None:
+                self.set_conn("Файл не выбран", "warn")
+                return
+            self.set_conn("Читаю файл…", "")
+            threading.Thread(target=self._saf_copy_worker,
+                             args=(autoclass, ja, activity, data.getData()),
+                             name="hy-saf-copy", daemon=True).start()
+
+        _aact.bind(on_activity_result=_res)
+        try:
+            activity.startActivityForResult(it, 4244)
+        except Exception as e:
+            traceback.print_exc()
+            try:
+                _aact.unbind(on_activity_result=_res)
+            except Exception:
+                pass
+            self.set_conn("Диалог выбора не открылся: " + str(e)[:60], "bad")
+
+    def _saf_copy_worker(self, autoclass, ja, activity, uri):
+        """v3.5.43: копия content:// URI в кэш приложения (в фоне), затем
+        стандартное подтверждение отправки. Имя файла — из OpenableColumns."""
+        try:
+            from hearyou.audio import _JavaBytes
+            jb = _JavaBytes(autoclass, ja)
+            resolver = activity.getContentResolver()
+            name = None
+            try:
+                cur = resolver.query(uri, None, None, None, None)
+                if cur is not None:
+                    try:
+                        if cur.moveToFirst():
+                            col = (autoclass("android.provider.OpenableColumns")
+                                   .DISPLAY_NAME)
+                            idx = cur.getColumnIndex(col)
+                            if idx >= 0:
+                                name = cur.getString(idx)
+                    finally:
+                        cur.close()
+            except Exception:
+                name = None
+            name = os.path.basename(str(name or ""))[:80] or "file"
+            cache = str(activity.getCacheDir().getAbsolutePath())
+            out_dir = os.path.join(cache, "pick")
+            os.makedirs(out_dir, exist_ok=True)
+            out_path = os.path.join(out_dir, name)
+            inp = resolver.openInputStream(uri)
+            try:
+                buf = jb.make(49152)
+                with open(out_path, "wb") as f:
+                    while True:
+                        try:
+                            n = inp.read(buf, 0, 49152)
+                        except Exception:
+                            n = -1
+                        if n <= 0:
+                            break
+                        f.write(jb.captured(buf, n))
+            finally:
+                try:
+                    inp.close()
+                except Exception:
+                    pass
+            size = os.path.getsize(out_path)
+            Clock.schedule_once(
+                lambda dt, p=out_path, s=size: self._file_confirm_ui(p, s))
+        except Exception as e:
+            traceback.print_exc()
+            Clock.schedule_once(
+                lambda dt, m="Файл не скопировался: " + str(e)[:60]:
+                    self.set_conn(m, "bad"))
 
     def _file_send(self, path):
         self.close_modal()
@@ -1023,6 +1281,10 @@ class ComposeMixin:
     def _file_open_external(self, path, name, ext):
         """Видео/документы: системный плеер/просмотрщик; иначе путь."""
         opened = False
+        # v3.5.48: инициализируем ДО ветки Android — модалка внизу общая, без этого
+        # на ПК был бы NameError.
+        saved_pub = ""   # куда скопировали файл (подсказка в модалке)
+        open_err = ""    # текст ошибки открытия (в модалке)
         android = False
         try:
             from jnius import autoclass
@@ -1055,26 +1317,124 @@ class ComposeMixin:
                     opened = False
         else:
             # Android: Intent ACTION_VIEW.
+            # v3.5.46: file:// на файл из приватного хранилища приложения
+            # (/data/data/...) другие приложения открыть не могут — viewer
+            # показывал ошибку/пустоту, что выглядело как «файл битый».
+            # Сам файл при этом доходит целым (sha256 сходится).
+            # Поэтому: копируем файл в MediaStore.Downloads (API 29+, вставки
+            # своего приложения разрешений не требуют) и открываем content://
+            # URI с FLAG_GRANT_READ_URI_PERMISSION. На старых API — прежний
+            # file://-путь, при любом сбое — модалка с «Скопировать путь».
             try:
-                # Android 7+ (API 24) кидает FileUriExposedException на file://
-                # Intent — без этого звонок просмотрщика валит приложение.
                 BuildV = autoclass("android.os.Build$VERSION")
-                if int(BuildV.SDK_INT) >= 24:
-                    StrictMode = autoclass("android.os.StrictMode")
-                    VmPolicy = autoclass("android.os.StrictMode$VmPolicy")
-                    StrictMode.setVmPolicy(VmPolicy.LAX)
+                sdk = int(BuildV.SDK_INT)
+            except Exception:
+                sdk = 0
+            _mime = FILE_MIME.get(ext, "*/*")
+            content_uri = None
+            if sdk >= 29:
+                try:
+                    ContentValues = autoclass("android.content.ContentValues")
+                    # v3.5.47: вложенный java-класс в pyjnius достаётся ТОЛЬКО
+                    # через autoclass c "$". Обращение MediaStore.Downloads
+                    # бросало AttributeError, откатывало на file://-путь — и
+                    # файлы как не открывались, так и не открывались.
+                    MediaStoreDL = autoclass(
+                        "android.provider.MediaStore$Downloads")
+                    Environment = autoclass("android.os.Environment")
+                    act = autoclass("org.kivy.android.PythonActivity").mActivity
+                    cr = act.getContentResolver()
+                    vals = ContentValues()
+                    vals.put("_display_name", os.path.basename(path))
+                    vals.put("mime_type", _mime)
+                    vals.put("relative_path",
+                             Environment.DIRECTORY_DOWNLOADS + "/HearYou")
+                    uri = cr.insert(MediaStoreDL.EXTERNAL_CONTENT_URI, vals)
+                    if uri is not None:
+                        out = cr.openOutputStream(uri)
+                        try:
+                            with open(path, "rb") as f:
+                                while True:
+                                    _b = f.read(65536)
+                                    if not _b:
+                                        break
+                                    out.write(_b)
+                            out.flush()
+                        finally:
+                            try:
+                                out.close()
+                            except Exception:
+                                pass
+                        content_uri = uri
+                except Exception:
+                    traceback.print_exc()
+                    content_uri = None
+            if content_uri is None:
+                # v3.5.48: Android < 10 — MediaStore.Downloads нет. Копируем файл
+                # напрямую в Download/HearYou (нужен WRITE_EXTERNAL_STORAGE,
+                # запрашиваем в main.py; на Android 10+ прямой путь запрещён
+                # scoped storage — упадёт в except и оставим как есть).
+                try:
+                    Environment = autoclass("android.os.Environment")
+                    ddir = os.path.join(
+                        str(Environment.getExternalStoragePublicDirectory(
+                            Environment.DIRECTORY_DOWNLOADS).getAbsolutePath()),
+                        "HearYou")
+                    os.makedirs(ddir, exist_ok=True)
+                    dpath = os.path.join(ddir, os.path.basename(path))
+                    with open(path, "rb") as f1, open(dpath, "wb") as f2:
+                        while True:
+                            _b = f1.read(65536)
+                            if not _b:
+                                break
+                            f2.write(_b)
+                    saved_pub = dpath
+                except Exception:
+                    traceback.print_exc()
+                    saved_pub = ""
+            try:
                 Intent = autoclass("android.content.Intent")
                 Uri = autoclass("android.net.Uri")
                 it = Intent(Intent.ACTION_VIEW)
-                it.setDataAndType(Uri.parse("file://" + path),
-                                  FILE_MIME.get(ext, "*/*"))
-                # FLAG_ACTIVITY_NEW_TASK | FLAG_GRANT_READ_URI_PERMISSION
-                it.addFlags(0x10000001)
+                if content_uri is not None:
+                    it.setDataAndType(content_uri, _mime)
+                    # FLAG_ACTIVITY_NEW_TASK | FLAG_GRANT_READ_URI_PERMISSION
+                    it.addFlags(0x10000001)
+                else:
+                    # fallback: file://-путь — на Android < 10 это копия в
+                    # Download/HearYou (чужие приложения её читают), иначе
+                    # приватный путь. Android 7+ (API 24) кидает
+                    # FileUriExposedException на file:// Intent — без StrictMode
+                    # LAX вызов просмотрщика валит приложение.
+                    if sdk >= 24:
+                        StrictMode = autoclass("android.os.StrictMode")
+                        VmPolicy = autoclass("android.os.StrictMode$VmPolicy")
+                        StrictMode.setVmPolicy(VmPolicy.LAX)
+                    it.setDataAndType(Uri.parse("file://" + (saved_pub or path)),
+                                      _mime)
+                    it.addFlags(0x10000001)
                 autoclass("org.kivy.android.PythonActivity") \
                     .mActivity.startActivity(it)
                 opened = True
-            except Exception:
-                opened = False
+            except Exception as _e:
+                traceback.print_exc()
+                open_err = str(_e)[:120]
+                # v3.5.48: нет приложения под этот mime (ActivityNotFoundException)
+                # — второй заход с "*/*", чтобы Android сам показал «Открыть с
+                # помощью».
+                try:
+                    it2 = Intent(Intent.ACTION_VIEW)
+                    it2.setDataAndType(
+                        content_uri if content_uri is not None
+                        else Uri.parse("file://" + (saved_pub or path)),
+                        "*/*")
+                    it2.addFlags(0x10000001)
+                    autoclass("org.kivy.android.PythonActivity") \
+                        .mActivity.startActivity(it2)
+                    opened = True
+                except Exception as _e2:
+                    open_err = str(_e2)[:120]
+                    opened = False
         if opened:
             self.close_modal()
             self.set_conn("Открываю: " + name, "ok")
@@ -1082,9 +1442,17 @@ class ComposeMixin:
         from kivy.core.clipboard import Clipboard
         info = status_label()
         info.color = TXT
-        info.text = ("[color=" + TXT_MUTED_HEX + "]Открыть системным средством "
-                     "не удалось. Файл сохранён:[/color]\n"
-                     "[color=" + FG + "]" + esc(short_path(path)) + "[/color]")
+        txt = ("[color=" + TXT_MUTED_HEX + "]Открыть системным средством "
+               "не удалось. Файл сохранён:[/color]\n"
+               "[color=" + FG + "]" + esc(short_path(path)) + "[/color]")
+        # v3.5.48: показываем, куда скопировали копию в Загрузках (Android < 10)
+        # и реальную ошибку — по ней видно, что именно не сработало.
+        if saved_pub:
+            txt += ("\n[color=" + TXT_MUTED_HEX + "]Копия в Загрузках: [/color]"
+                    "[color=" + FG + "]" + esc(short_path(saved_pub)) + "[/color]")
+        if open_err:
+            txt += "\n[color=" + WARN + "]" + esc(open_err) + "[/color]"
+        info.text = txt
 
         def _copy(i):
             Clipboard.copy(path)

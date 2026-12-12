@@ -1,0 +1,183 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  pc:
+    name: PC (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            sep: ';'
+          - os: ubuntu-latest
+            sep: ':'
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install kivy pyinstaller sounddevice numpy pillow pystray opencv-python
+
+      - name: Install Linux system libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libmtdev1 libportaudio2 xvfb
+
+      - name: Build executable (Linux)
+        env:
+          KIVY_NO_ARGS: '1'
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: >
+          xvfb-run -a pyinstaller --onefile --windowed --name hearyou
+          --icon icon.ico
+          --hidden-import pystray._xorg
+          --hidden-import pystray._util.win32
+          --add-data "call.png${{ matrix.sep }}."
+          --add-data "icon.ico${{ matrix.sep }}."
+          main.py
+        if: runner.os == 'Linux'
+
+      - name: Build executable (Windows)
+        env:
+          KIVY_NO_ARGS: '1'
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: >
+          pyinstaller --onefile --windowed --name hearyou
+          --icon icon.ico
+          --hidden-import pystray._win32
+          --hidden-import pystray._util.win32
+          --add-data "call.png${{ matrix.sep }}."
+          --add-data "icon.ico${{ matrix.sep }}."
+          main.py
+        if: runner.os == 'Windows'
+
+      - name: Rename artifact (Linux)
+        if: runner.os == 'Linux'
+        run: mv dist/hearyou dist/hearyou-linux
+
+      - name: Rename artifact (Windows)
+        if: runner.os == 'Windows'
+        run: Move-Item dist/hearyou.exe dist/hearyou-windows.exe
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hearyou-${{ matrix.os }}
+          path: dist/hearyou-*
+          retention-days: 30
+
+  android:
+    name: Android (APK)
+    runs-on: ubuntu-latest
+    container: ghcr.io/kivy/buildozer:latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Prepare git for buildozer
+        run: git config --global --add safe.directory $GITHUB_WORKSPACE
+
+      - name: Cache buildozer
+        uses: actions/cache@v4
+        with:
+          path: |
+            /github/home/.buildozer
+            /github/home/.android
+            /github/home/.gradle
+          key: buildozer-${{ hashFiles('buildozer.spec') }}
+          restore-keys: buildozer-
+
+      - name: Pre-install Android SDK components
+        run: |
+          export SDK=/github/home/.buildozer/android/platform/android-sdk
+          mkdir -p $SDK
+          python3 - <<'PYEOF'
+          import os, urllib.request, zipfile
+          sdk = os.environ["SDK"]
+          url = "https://dl.google.com/android/repository/commandlinetools-linux-6514223_latest.zip"
+          tmp = "/tmp/cmdtools.zip"
+          urllib.request.urlretrieve(url, tmp)
+          zipfile.ZipFile(tmp).extractall(sdk)
+          PYEOF
+          chmod +x $SDK/tools/bin/*
+          yes | $SDK/tools/bin/sdkmanager --sdk_root=$SDK "platform-tools" "build-tools;34.0.0" "platforms;android-34" > /dev/null
+
+      # v3.5.45: рецепт jpeg (зависимость pillow) зовёт cmake с cmake_minimum_required
+      # < 3.5, а CMake 4 из контейнера это фатальная ошибка (переменную окружения
+      # CMAKE_POLICY_VERSION_MINIMUM p4a теряет в sh-_env). Ставим CMake 3.x вместо 4.x.
+      - name: Downgrade CMake to 3.x
+        run: |
+          cmake --version | head -1
+          # в контейнере нет curl — качаем питоном (как в шаге Pre-install SDK)
+          python3 -c "import urllib.request; urllib.request.urlretrieve('https://github.com/Kitware/CMake/releases/download/v3.29.6/cmake-3.29.6-linux-x86_64.tar.gz', '/tmp/cmake3.tgz')"
+          mkdir -p /opt/cmake3
+          tar xzf /tmp/cmake3.tgz -C /opt/cmake3 --strip-components=1
+          mv /usr/bin/cmake /usr/bin/cmake4 || true
+          ln -sf /opt/cmake3/bin/cmake /usr/bin/cmake
+          cmake --version | head -1
+
+      - name: Build APK
+        env:
+          BUILDOZER_ALLOW_ROOT: '1'
+          CMAKE_POLICY_VERSION_MINIMUM: '3.5'
+        run: buildozer android debug
+
+      # v3.5.44: переподписываем APK стабильным ключом из репозитория, чтобы
+      # обновления приложения перестали стирать данные (чаты, ник)
+      - name: Re-sign APK with stable key
+        run: |
+          export SDK=/github/home/.buildozer/android/platform/android-sdk
+          BT=$SDK/build-tools/34.0.0
+          IN=$(ls bin/*.apk | head -n1)
+          $BT/zipalign -f 4 "$IN" bin/hearyou-aligned.apk
+          $BT/apksigner sign \
+            --ks "$GITHUB_WORKSPACE/hearyou.keystore" \
+            --ks-key-alias hearyou \
+            --ks-pass pass:hearyou123 \
+            --key-pass pass:hearyou123 \
+            --out bin/hearyou.apk bin/hearyou-aligned.apk
+          rm -f "$IN" bin/hearyou-aligned.apk
+          $BT/apksigner verify bin/hearyou.apk
+          ls -la bin/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hearyou-android-apk
+          path: bin/hearyou.apk
+          retention-days: 30
+
+  release:
+    name: Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [pc, android]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/hearyou-windows.exe
+            dist/hearyou-linux
+            dist/*.apk

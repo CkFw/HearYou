@@ -5,7 +5,78 @@
 Pydroid 3: открой этот файл и нажми ▶.
 ПК:        python main.py
 """
-from hearyou.ui.app import main
+import os
+import traceback
+
+
+def _android_request_permissions():
+    # v3.5.39: Android 6.0+ — опасные разрешения запрашиваются в рантайме.
+    # В манифесте их мало: без запроса AudioRecord.getState() != 1 (не работает
+    # микрофон: звонки и голосовые), Camera.open() кидает Exception (нет вебки).
+    # В Pydroid 3 это делал сам Pydroid, в APK — обязаны мы.
+    try:
+        from android.permissions import Permission, request_permissions
+    except Exception:
+        return
+    try:
+        request_permissions([
+            Permission.RECORD_AUDIO,
+            Permission.CAMERA,
+            # v3.5.48: нужен для копии файла в Download/HearYou на Android < 10
+            # (MediaStore.Downloads там нет). На Android 10+ система его игнорирует.
+            Permission.WRITE_EXTERNAL_STORAGE,
+        ])
+    except Exception:
+        pass
+
+
+def _show_fatal(exc):
+    err = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
+    traceback.print_exc()
+    try:
+        from hearyou.common import DATA_HOME
+        with open(os.path.join(DATA_HOME, "hearyou_error.txt"),
+                  "w", encoding="utf-8") as fp:
+            fp.write(err)
+    except Exception:
+        pass
+    try:
+        from kivy.app import App
+        from kivy.core.window import Window
+        from kivy.uix.label import Label
+        from kivy.uix.scrollview import ScrollView
+
+        class _FatalApp(App):
+            def build(self):
+                Window.clearcolor = (0.07, 0.08, 0.09, 1)
+                lbl = Label(text="[color=#ff6b6b][b]HEARYOU: ОШИБКА ЗАПУСКА[/b][/color]\n\n"
+                                 + err.replace("&", "&amp;").replace("<", "&lt;")
+                                      .replace("[", "&lbrack;"),
+                            markup=True,
+                            size_hint=(1, None),
+                            halign="left",
+                            valign="top")
+                lbl.bind(width=lambda *a: setattr(lbl, "text_size",
+                                                  (lbl.width, None)))
+                lbl.bind(texture_size=lambda *a: setattr(lbl, "height",
+                                                         lbl.texture_size[1]))
+                sv = ScrollView()
+                sv.add_widget(lbl)
+                return sv
+
+        _FatalApp().run()
+    except Exception:
+        pass
+
 
 if __name__ == "__main__":
-    main()
+    try:
+        from hearyou.ui.app import main
+    except Exception as exc:
+        _show_fatal(exc)
+    else:
+        _android_request_permissions()
+        try:
+            main()
+        except Exception as exc:
+            _show_fatal(exc)

@@ -36,7 +36,7 @@ import threading
 import time
 import traceback
 from hearyou.audio import is_phone, vm_dur_sec, vm_fallback_wave, vm_load_wave_ts, vm_sec_dur, vm_speed_label
-from hearyou.common import ACCENT, FG, FILE_DIR, FILE_IMG_EXT, FILE_PREFIX, IMG_THUMB_MAX, MUTED, VM_BAR_OFF, VM_BAR_ON, VM_PREFIX, _THUMB_PIL, _markup_unesc, clean_text, esc, file_disp_name, file_final_path, file_parse, link_markup
+from hearyou.common import ACCENT, FG, FILE_DIR, FILE_IMG_EXT, FILE_PREFIX, IMG_THUMB_MAX, MUTED, VM_BAR_OFF, VM_BAR_ON, VM_PREFIX, _RESOURCE_DIR, _SCRIPT_DIR, _THUMB_PIL, _markup_unesc, clean_text, esc, file_disp_name, file_final_path, file_parse, link_markup
 BG = (0.0706, 0.0784, 0.0941, 1)      # #121418 фон окна
 SURFACE = (0.098, 0.1098, 0.1333, 1)  # #191C22 шапка, панель ввода, drawer
 CARD = (0.1216, 0.1373, 0.1686, 1)    # #1F232B карточки, строки списка чатов
@@ -48,8 +48,8 @@ ACCENT_HOVER = (0.5451, 0.4863, 0.9647, 1)  # #8B7CF6 нажатие на primar
 GREEN_BTN = (0.2902, 0.8706, 0.502, 1)     # #4ADE80 позвонить / ответить
 RED_BTN = (0.9725, 0.4431, 0.4431, 1)      # #F87171 завершить / удалить
 GRAY_BTN = (0.2275, 0.2549, 0.3137, 1)     # #3A4150 mute, второстепенные
-ROW = (1, 1, 1, 0.03)                 # #FFFFFF08 строка списка
-ROW_ACTIVE = (0.1373, 0.1608, 0.2902, 1)   # #23294A выбранный чат
+ROW = (0.1216, 0.1373, 0.1686, 1)      # #1F232B строка списка чатов (v3.5.39: была почти невидимой (1,1,1,0.03))
+ROW_ACTIVE = (0.1843, 0.2118, 0.3882, 1)   # #2F3663 выбранный чат (v3.5.40: был #23294A — темнее обычной строки, на телефоне выглядел «прозрачной» невидимой строкой)
 ONLINE_DOT = (0.2902, 0.8706, 0.502, 1)    # #4ADE80 точка «в сети»
 OFFLINE_DOT = (0.4196, 0.4471, 0.502, 1)   # #6B7280 точка «не в сети»
 TXT = (0.9059, 0.9176, 0.9373, 1)     # #E7EAEF основной текст
@@ -81,8 +81,8 @@ THEMES = {
         "GREEN_BTN": (0.2902, 0.8706, 0.502, 1),
         "RED_BTN": (0.9725, 0.4431, 0.4431, 1),
         "GRAY_BTN": (0.2275, 0.2549, 0.3137, 1),
-        "ROW": (1, 1, 1, 0.03),
-        "ROW_ACTIVE": (0.1373, 0.1608, 0.2902, 1),
+        "ROW": (0.1216, 0.1373, 0.1686, 1),
+        "ROW_ACTIVE": (0.1843, 0.2118, 0.3882, 1),
         "ONLINE_DOT": (0.2902, 0.8706, 0.502, 1),
         "OFFLINE_DOT": (0.4196, 0.4471, 0.502, 1),
         "TXT": (0.9059, 0.9176, 0.9373, 1),
@@ -112,7 +112,7 @@ THEMES = {
         "GREEN_BTN": (0.133, 0.773, 0.369, 1),
         "RED_BTN": (0.937, 0.267, 0.267, 1),
         "GRAY_BTN": (0.835, 0.855, 0.898, 1),
-        "ROW": (0, 0, 0, 0.035),
+        "ROW": (0.929, 0.937, 0.957, 1),
         "ROW_ACTIVE": (0.878, 0.871, 0.984, 1),
         "ONLINE_DOT": (0.118, 0.639, 0.298, 1),
         "OFFLINE_DOT": (0.604, 0.631, 0.686, 1),
@@ -441,16 +441,18 @@ _PNG_ICONS = {}
 
 
 def png_icon(name):
-    """v3.5.37: PNG-иконка, лежащая рядом с hearyou_single.py (в сборке
-    PyInstaller — рядом с exe, т.к. _SCRIPT_DIR уже учитывает frozen).
-    Возвращает CoreImage (держим ссылку, чтобы texture не собрал GC) или
-    None — тогда вызывающий рисует векторный fallback. Результат кэшируется:
-    файл с диска читается один раз."""
+    """v3.5.37: PNG-иконка. v3.5.39: в сборке PyInstaller читается из ресурсов,
+    вшитых в exe (sys._MEIPASS); файл рядом с exe имеет приоритет и позволяет
+    подменить иконку без пересборки. Возвращает CoreImage (держим ссылку, чтобы
+    texture не собрал GC) или None — тогда вызывающий рисует векторный
+    fallback. Результат кэшируется: файл с диска читается один раз."""
     if name in _PNG_ICONS:
         return _PNG_ICONS[name]
     img = None
     try:
         path = os.path.join(_SCRIPT_DIR, name)
+        if not os.path.isfile(path):
+            path = os.path.join(_RESOURCE_DIR, name)
         if os.path.isfile(path):
             img = CoreImage(path)
     except Exception:

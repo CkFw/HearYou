@@ -398,6 +398,183 @@ def vm_load_wave_ts(ts, n=VM_BARS):
     return out
 
 
+# v3.5.44: [0] = True, если проба показала, что чтение через short[] даёт живой звук,
+# а через byte[] — ровные нули (у части прошивок pyjnius-копирование byte[] через
+# GetByteArrayRegion молча возвращает нули, а GetShortArrayRegion работает).
+_MIC_READ_SHORT = [False]
+# v3.5.48: третий режим — rec.read(ByteBuffer, bytes, 0): данные приходят прямо
+# в java-буфер, pyjnius НЕ маршалит массив поэлементно (самый быстрый путь).
+_MIC_READ_BB = [False]
+
+
+def _android_open_mic(autoclass, jb, want_rate):
+    """v3.5.41: открывает AudioRecord с ПЕРЕБОРОМ источников, выбирая ЖИВОЙ.
+
+    VOICE_COMMUNICATION на части телефонов возвращает одни нули, пока система
+    не считает, что идёт настоящий звонок (симптом: ГС и звонок записываются,
+    длительность верная, но там тишина). Поэтому пробуем источники по очереди и меряем у каждого ПИК |s| за ~160 мс
+    (v3.5.41): живой микрофон даже в тихой комнате даёт ненулевой шумовой пол,
+    мёртвый — ровные нули. Проба v3.5.39 «первый громкий (|s|>150)» ошибалась,
+    если в момент записи человек ещё молчит — выбирался мёртвый источник.
+    Берём источник с максимальным пиком (при равенстве — по приоритету,
+    VOICE_COMMUNICATION последним); пробные записи закрываем, победителя
+    переоткрываем. v3.5.42: дополнительно возвращает строку пиков пробы каждого
+    источника («VR=312 MIC=45 DEF=0 VC=0») — по ней видно, все ли источники мёртвые
+    (ровные нули = микрофон заблокирован системой, а не выбран не тот источник).
+    Возвращает (rec|None, rate, src_name, peaks_str).
+    """
+    AudioRecord = autoclass("android.media.AudioRecord")
+    AudioFormat = autoclass("android.media.AudioFormat")
+    try:
+        AS = autoclass("android.media.MediaRecorder$AudioSource")
+        srcs = [("VOICE_RECOGNITION", AS.VOICE_RECOGNITION),
+                ("MIC", AS.MIC),
+                ("DEFAULT", AS.DEFAULT),
+                ("VOICE_COMMUNICATION", AS.VOICE_COMMUNICATION)]
+    except Exception:
+        srcs = [("VOICE_RECOGNITION", 6), ("MIC", 1),
+                ("DEFAULT", 0), ("VOICE_COMMUNICATION", 7)]
+    ch = AudioFormat.CHANNEL_IN_MONO
+    fmt = AudioFormat.ENCODING_PCM_16BIT
+    rate = want_rate
+    minb = 0
+    for r in (want_rate, want_rate // 2):
+        try:
+            minb = AudioRecord.getMinBufferSize(r, ch, fmt)
+        except Exception:
+            minb = 0
+        if minb > 0:
+            rate = r
+            break
+    if minb <= 0:
+        return None, want_rate, "", ""
+    buf = jb.make(FRAME)
+    short = {"VOICE_RECOGNITION": "VR", "MIC": "MIC", "DEFAULT": "DEF",
+             "VOICE_COMMUNICATION": "VC"}
+    marks = {}
+
+    def _open(src):
+        try:
+            rec = AudioRecord(src, rate, ch, fmt, max(minb, FRAME * 4))
+        except Exception:
+            return None
+        try:
+            if rec.getState() != 1:
+                raise AudioError("uninitialized")
+            rec.startRecording()
+            if rec.getRecordingState() != 3:
+                raise AudioError("not recording")
+        except Exception:
+            try:
+                rec.release()
+            except Exception:
+                pass
+            return None
+        return rec
+
+    def _release(rec):
+        try:
+            rec.stop()
+        except Exception:
+            pass
+        try:
+            rec.release()
+        except Exception:
+            pass
+
+    best = None
+    marks = {}
+
+    # v3.5.44: двухрежимная проба — сначала классический byte[]-буфер; если ВСЕ
+    # источники дали ровный ноль, повторяем ту же пробу через short[] (другой
+    # JNI-путь копирования данных). short[] читаём вдвое меньшим числом элементов
+    # (элемент = 2 байта) — та же длительность ~20 мс на чтение.
+    pbuf = None
+
+    def _probe(mode):
+        # v3.5.48: mode = "byte" | "bb" | "short" — три пути чтения AudioRecord.
+        mk = {}
+        bst = None
+        for name, src in srcs:
+            rec = _open(src)
+            if rec is None:
+                mk[name] = None
+                continue
+            peak = 0
+            for _ in range(8):
+                try:
+                    if mode == "short":
+                        got = rec.read(pbuf, 0, FRAME // 2, 0)
+                    elif mode == "bb":
+                        pbb.clear()
+                        got = rec.read(pbb, FRAME, 0)
+                    else:
+                        got = rec.read(buf, 0, FRAME, 0)
+                except Exception:
+                    got = 0
+                if got <= 0:
+                    time.sleep(0.02)
+                    continue
+                if mode == "short":
+                    raw = jb.captured_short(pbuf, got)
+                elif mode == "bb":
+                    raw = bytes(pbb.array()[:got])
+                else:
+                    raw = jb.captured(buf, got)
+                for i in range(0, len(raw) - 1, 2):
+                    s = raw[i] | (raw[i + 1] << 8)
+                    if s >= 32768:
+                        s -= 65536
+                    if s < 0:
+                        s = -s
+                    if s > peak:
+                        peak = s
+                if peak > 150:
+                    break
+            _release(rec)
+            mk[name] = peak
+            if bst is None or peak > bst[0]:
+                bst = (peak, name, src, mode)
+        return bst, mk
+
+    pbuf = None
+    try:
+        pbuf = jb.make_short(FRAME // 2)
+    except Exception:
+        pbuf = None
+    # v3.5.48: буфер для ByteBuffer-пробы (rec.read(ByteBuffer,...) — API 21+)
+    pbb = None
+    try:
+        pbb = autoclass("java.nio.ByteBuffer").allocate(FRAME)
+    except Exception:
+        pbb = None
+    # Порядок проб: byte[] (быстро и живёт почти везде), bb (быстрее всего,
+    # нужен если byte[] молчит), short[] (последний ресурс — самый медленный
+    # путь: pyjnius отдаёт short[] поэлементно).
+    best, marks = None, {}
+    for _mode in (("byte",) + (("bb",) if pbb is not None else ())
+                  + (("short",) if pbuf is not None else ())):
+        best, marks = _probe(_mode)
+        if best is not None and best[0] > 0:
+            break
+    if best is not None:
+        _MIC_READ_SHORT[0] = (best[3] == "short")
+        _MIC_READ_BB[0] = (best[3] == "bb")
+    # v3.5.42: строка пиков пробы — для диагностики «тишины» (все нули = система
+    # глушит микрофон целиком, см. сообщение в vm_record_worker)
+    peaks = " ".join(
+        short.get(n, n) + ("=" + ("-" if marks.get(n) is None
+                                  else str(marks.get(n))))
+        for n, _s in srcs)
+    if best is not None:
+        peaks += " [режим " + best[3] + "]"   # v3.5.48
+    if best is None:
+        return None, want_rate, "", peaks
+    rec = _open(best[2])
+    if rec is None:
+        return None, want_rate, "", peaks
+    return rec, rate, best[1], peaks
+
 def vm_record_worker(st):
     """Запись ГС с микрофона в st["pcm"] (8 кГц моно int16).
 
@@ -406,6 +583,10 @@ def vm_record_worker(st):
     """
     pcm = bytearray()
     t0 = time.time()
+    src_name = ""
+    peaks = ""   # v3.5.42: строка пиков пробы (заполнена только на Android-ветке)
+    _mic_mode = ""   # v3.5.48: режим чтения Android (bb / short[] / byte[])
+    t_read = t_conv = 0.0   # v3.5.48: суммарное время в rec.read и в конвертации
     try:
         import sounddevice as sd
     except Exception:
@@ -443,48 +624,80 @@ def vm_record_worker(st):
         try:
             autoclass, jarray = _jni()
             jb = _JavaBytes(autoclass, jarray)
-            AudioRecord = autoclass("android.media.AudioRecord")
-            AudioFormat = autoclass("android.media.AudioFormat")
-            try:
-                AudioSource = autoclass(
-                    "android.media.MediaRecorder$AudioSource")
-                mic_src = AudioSource.VOICE_COMMUNICATION
-            except Exception:
-                mic_src = 7
-            ch = AudioFormat.CHANNEL_IN_MONO
-            fmt = AudioFormat.ENCODING_PCM_16BIT
-            rate = RATE
-            minb = 0
-            for r in (RATE, RATE // 2):
-                try:
-                    minb = AudioRecord.getMinBufferSize(r, ch, fmt)
-                except Exception:
-                    minb = 0
-                if minb > 0:
-                    rate = r
-                    break
-            if minb <= 0:
-                raise AudioError("minBufferSize <= 0")
-            rec = AudioRecord(mic_src, rate, ch, fmt, max(minb, FRAME * 4))
-            if rec.getState() != 1:
+            rec, rate, src_name, peaks = _android_open_mic(autoclass, jb, RATE)
+            if rec is None:
                 raise AudioError(
                     "AudioRecord не инициализирован (нет разрешения?)")
-            rec.startRecording()
-            n = FRAME if rate == RATE else FRAME // 2
-            buf = jb.make(n)
+            # v3.5.44: чтение в short[]-буфер, если проба показала, что именно этот
+            # JNI-путь даёт живой звук (byte[] на части прошивок молча возвращает нули)
+            # v3.5.48: preferred-режим bb — rec.read(ByteBuffer,...): данные
+            # приходят прямо в java-буфер, БЕЗ поэлементного маршалинга pyjnius
+            nb = FRAME if rate == RATE else FRAME // 2
+            mode_bb = False
+            pbb = None
+            if _MIC_READ_BB[0]:
+                try:
+                    pbb = autoclass("java.nio.ByteBuffer").allocate(nb)
+                    mode_bb = True
+                except Exception:
+                    mode_bb = False
+            use_short = _MIC_READ_SHORT[0]
+            _mic_mode = "bb" if mode_bb else ("short[]" if use_short else "byte[]")
+            if not mode_bb:
+                if use_short:
+                    # 8 кГц: FRAME // 2 байт = 200 сэмплов 16-бит = 100 short'ов
+                    n = nb // 2
+                    buf = jb.make_short(n)
+                else:
+                    n = nb
+                    buf = jb.make(n)
+            t_read = 0.0   # v3.5.48: тайминги для диагностики обрезания ГС
+            t_conv = 0.0
             while not st["stop"] and time.time() - t0 < VM_MAX_SEC:
                 try:
-                    got = rec.read(buf, 0, n, 0)
+                    _tt = time.perf_counter()
+                    if mode_bb:
+                        pbb.clear()
+                        got = rec.read(pbb, nb, 0)
+                    else:
+                        got = rec.read(buf, 0, n, 0)
+                    t_read += time.perf_counter() - _tt
                 except Exception:
                     time.sleep(0.02)
                     continue
                 if got <= 0:
                     time.sleep(0.01)
                     continue
-                raw = jb.captured(buf, got)
+                _tt = time.perf_counter()
+                if mode_bb:
+                    raw = bytes(pbb.array()[:got])
+                elif use_short:
+                    raw = jb.captured_short(buf, got)
+                else:
+                    raw = jb.captured(buf, got)
+                t_conv += time.perf_counter() - _tt
                 if rate == RATE:
                     raw = _down2(raw)
                 pcm += raw
+            # v3.5.42: пока rec ещё жив — спросить у Android, не приглушён ли именно
+            # наш клиент. API 29+: общий выключатель микрофона (шторка/Настройки →
+            # Конфиденциальность → Микрофон) даёт ИМЕННО эту картину: разрешение
+            # выдано, запись идёт, ошибок нет, но все источники возвращают нули
+            # (isClientSilenced() == True). v3.5.43: статус трёхпозиционный
+            # (yes/no/nd — «не удалось спросить», например Android < 10), плюс
+            # версия Android — для точного разбора по скриншоту.
+            try:
+                cfg = rec.getActiveRecordingConfiguration()
+                st["silenced"] = ("yes" if (cfg is not None
+                                            and cfg.isClientSilenced())
+                                  else "no")
+            except Exception:
+                st["silenced"] = "nd"
+            try:
+                st["android_ver"] = str(
+                    autoclass("android.os.Build$VERSION").RELEASE)
+            except Exception:
+                pass
             try:
                 rec.stop()
                 rec.release()
@@ -494,6 +707,39 @@ def vm_record_worker(st):
             st["err"] = "Микрофон недоступен: " + str(e)[:100]
     st["pcm"] = bytes(pcm)
     st["dur"] = time.time() - t0
+    # v3.5.47: диагностика обрезания ГС. Если звука сильно меньше, чем шло
+    # время записи — поток чтения не успевал за микрофоном, буфер AudioRecord
+    # переполнялся и Android выкидывал СТАРЫЕ данные (поэтому «не с 0
+    # начинает записывать»: начало теряется, конец есть).
+    if st["pcm"] and st["dur"] >= 3.0 and not st.get("err"):
+        _exp = int(st["dur"] * VM_RATE) * 2
+        _got = len(st["pcm"])
+        if _got < _exp * 0.7:
+            st["err"] = ("Запись отставала: "+ str(round(_got / 2 / VM_RATE, 1))
+                         + " с звука за " + str(round(st["dur"], 1))
+                         + " с записи (режим " + (_mic_mode or "?")
+                         + ", read " + str(round(t_read, 1)) + "с, конв "
+                         + str(round(t_conv, 1)) + "с)")
+    # v3.5.39: если запись есть, но данные — сплошные нули, не молчим:
+    # ГС «без голоса» = источник микрофона молчит (диагностика).
+    if st["pcm"] and st["pcm"].count(0) == len(st["pcm"]) and not st.get("err"):
+        # v3.5.42: ровные нули при живой записи = система глушит микрофон.
+        if st.get("silenced") == "yes":
+            st["err"] = ("Микрофон заблокирован Android: выключен общий доступ "
+                         "к микрофону. Включи его в шторке быстр. настроек или "
+                         "Настройки → Конфиденциальность → Микрофон")
+        else:
+            # v3.5.43: весь пул источников мёртв, но система НЕ признаёт глушение
+            # — значит либо блокировка уровня прошивки, либо глюк аудио-HAL.
+            # Самое частое лечение по гайдам — перезагрузка телефона.
+            st["err"] = ("Микрофон даёт тишину (источник "
+                         + (src_name if src_name else "?")
+                         + "; пики пробы " + (peaks if peaks else "?")
+                         + "; режим " + ("short[]" if _MIC_READ_SHORT[0] else "byte[]")
+                         + "; Android " + str(st.get("android_ver") or "?")
+                         + ", silenced=" + str(st.get("silenced") or "nd")
+                         + "). Проверь Диктофоном телефона: если и он пишет "
+                           "тишину — перезагрузи телефон и повтори")
 
 
 def _speed_resample(frames, speed):
@@ -1253,11 +1499,38 @@ class _JavaBytes:
 
     def __init__(self, autoclass, jarray):
         self._jarray = jarray
-        self._Refl = self._ByteCls = self._Arrays = None
+        self._Refl = self._ByteCls = self._ShortCls = self._Arrays = None
+        # v3.5.46: java.nio для bulk-конвертации short[] -> bytes (3 JNI-вызова
+        # вместо поэлементного перебора, который не успевал за 20 мс кадром).
+        self._BB = self._BO = None
+        try:
+            self._BB = autoclass("java.nio.ByteBuffer")
+            self._BO = autoclass("java.nio.ByteOrder")
+        except Exception:
+            pass
+        # v3.5.47: самопроверка bulk-пути ОДИН РАЗ при старте. Если pyjnius на
+        # устройстве не разруливает перегрузку ShortBuffer.put — каждый кадр
+        # молча падал в исключение и в медленный фолбэк (ГС снова обрезаны).
+        # Проверяем на маленьком массиве с известными значениями.
+        self._BBOK = False
+        if self._BB is not None and jarray is not None:
+            try:
+                _sa = jarray("h")(4)
+                for _i, _v in enumerate((-3, 0, 12345, -12346)):
+                    _sa[_i] = _v
+                _bb = self._BB.allocate(8).order(self._BO.LITTLE_ENDIAN)
+                _bb.asShortBuffer().put(_sa, 0, 4)
+                if bytes(_bb.array()) == array.array(
+                        "h", (-3, 0, 12345, -12346)).tobytes():
+                    self._BBOK = True
+            except Exception:
+                self._BBOK = False
         if jarray is None:
             Byte = autoclass("java.lang.Byte")
+            Short = autoclass("java.lang.Short")
             self._Refl = autoclass("java.lang.reflect.Array")
             self._ByteCls = Byte.TYPE
+            self._ShortCls = Short.TYPE   # v3.5.44: short[]-буферы для AudioRecord
             self._Arrays = autoclass("java.util.Arrays")
 
     def make(self, n):
@@ -1273,6 +1546,40 @@ class _JavaBytes:
         if isinstance(raw, (bytes, bytearray)):
             return bytes(raw)
         return bytes((x & 0xFF) for x in raw)
+
+    def make_short(self, n):
+        """v3.5.44: short[]-буфер на n элементов (2n байт PCM16LE)."""
+        if self._jarray is not None:
+            return self._jarray("h")(n)
+        return self._Refl.newInstance(self._ShortCls, n)
+
+    def captured_short(self, buf, got):
+        """v3.5.44: bytes PCM16LE из short[]-буфера после rec.read(buf, 0, n, 0).
+
+        Другой JNI-путь копирования (GetShortArrayRegion вместо GetByteArrayRegion):
+        на части прошивок именно он возвращает реальные данные, а byte[] — нули.
+        """
+        if self._jarray is not None:
+            # v3.5.46: bulk через java.nio.ByteBuffer — 3 JNI-вызова (allocate,
+            # put, array) вместо ~320 поэлементных обращений к jarray.
+            # Прежний `array.array("h", buf[:got])` итерировал short[] по одному
+            # элементу (~50 мс на кадр 20 мс) — python-поток не успевал читать
+            # AudioRecord, внутренний буфер переполнялся и терялось до 60%
+            # сэмплов (ГС «12 секунд, слышно 5»).
+            if self._BBOK:
+                try:
+                    bb = self._BB.allocate(got * 2).order(self._BO.LITTLE_ENDIAN)
+                    bb.asShortBuffer().put(buf, 0, got)
+                    return bytes(bb.array())
+                except Exception:
+                    # v3.5.47: разовое переключение на фолбэк — не роняем каждый кадр
+                    self._BBOK = False
+            return array.array("h", buf[:got]).tobytes()
+        raw = self._Arrays.copyOf(buf, got)
+        if isinstance(raw, (bytes, bytearray)):
+            return bytes(raw)
+        vals = [x - 65536 if x > 32767 else x for x in raw]
+        return array.array("h", vals).tobytes()
 
     def playable(self, data):
         """аргумент для track.write(...); bytes pyjnius сам конвертирует в byte[]."""
@@ -1368,18 +1675,6 @@ class _AndroidAudio(_MicBuf):
         AudioRecord = autoclass("android.media.AudioRecord")
         AudioTrack = autoclass("android.media.AudioTrack")
         AudioFormat = autoclass("android.media.AudioFormat")
-        # AudioSource достаём ОТДЕЛЬНЫМ классом: обращение
-        # MediaRecorder.AudioSource.MIC на части версий pyjnius падает с
-        # «no attribute mNativeMediaRecorder» (jnius разворачивает ВСЕ
-        # статические поля класса, включая приватные). Внутренний класс
-        # MediaRecorder$AudioSource это обходит. VOICE_COMMUNICATION == 7:
-        # в отличие от MIC (6) не включает агрессивное подавление,
-        # которое глушит голос в VoIP-звонках на части телефонов.
-        try:
-            AudioSource = autoclass("android.media.MediaRecorder$AudioSource")
-            mic_src = AudioSource.VOICE_COMMUNICATION
-        except Exception:
-            mic_src = 7   # MediaRecorder.AudioSource.VOICE_COMMUNICATION
         ch_in = AudioFormat.CHANNEL_IN_MONO
         ch_out = AudioFormat.CHANNEL_OUT_MONO
         fmt = AudioFormat.ENCODING_PCM_16BIT
@@ -1453,14 +1748,13 @@ class _AndroidAudio(_MicBuf):
                     break
             if min_in <= 0:
                 raise AudioError("minBufferSize <= 0")
-            rec = AudioRecord(mic_src, self._in_rate, ch_in,
-                              fmt, max(min_in, FRAME * 4))
-            if rec.getState() != 1:   # STATE_UNINITIALIZED
+            # v3.5.39: перебор источников с пробой звука (VOICE_COMMUNICATION
+            # на части телефонов молчит — см. _android_open_mic).
+            rec, self._in_rate, _src, _peaks = _android_open_mic(
+                autoclass, self._jb, RATE)
+            if rec is None:
                 raise AudioError("AudioRecord не инициализирован "
                                  "(нет разрешения?)")
-            rec.startRecording()
-            if rec.getRecordingState() != 3:   # RECORDSTATE_RECORDING
-                raise AudioError("запись не запустилась (нет разрешения?)")
             self._rec = rec
             self.mic_error = None
         except Exception as e:
@@ -1481,11 +1775,36 @@ class _AndroidAudio(_MicBuf):
         # Если запись открыта на 8000 Гц — читаем вдвое меньше байт (те же
         # 20 мс) и интерполируем x2 до 16000 Гц (_up2).
         jb = self._jb
-        n = FRAME if self._in_rate == RATE else FRAME // 2
-        buf = jb.make(n)
+        # v3.5.44: чтение в short[]-буфер, если проба показала, что этот JNI-путь
+        # даёт живой звук (byte[] на части прошивок молча возвращает нули)
+        use_short = _MIC_READ_SHORT[0]
+        # v3.5.48: preferred-режим bb — rec.read(ByteBuffer,...) без маршалинга
+        self._mode_bb = False
+        self._pbb = None
+        if _MIC_READ_BB[0]:
+            try:
+                from jnius import autoclass as _ac_bb
+                self._pbb = _ac_bb("java.nio.ByteBuffer").allocate(
+                    FRAME if self._in_rate == RATE else FRAME // 2)
+                self._mode_bb = True
+            except Exception:
+                self._mode_bb = False
+        if not self._mode_bb:
+            if use_short:
+                n = (FRAME if self._in_rate == RATE else FRAME // 2) // 2
+                buf = jb.make_short(n)
+            else:
+                n = FRAME if self._in_rate == RATE else FRAME // 2
+                buf = jb.make(n)
         while self._run:
             try:
-                got = self._rec.read(buf, 0, n, 0)   # 0 = READ_BLOCKING
+                if self._mode_bb:
+                    self._pbb.clear()
+                    got = self._rec.read(self._pbb,
+                                         FRAME if self._in_rate == RATE
+                                         else FRAME // 2, 0)
+                else:
+                    got = self._rec.read(buf, 0, n, 0)   # 0 = READ_BLOCKING
             except Exception:
                 time.sleep(0.05)
                 continue
@@ -1493,7 +1812,11 @@ class _AndroidAudio(_MicBuf):
                 time.sleep(0.01)
                 continue
             try:
-                raw = jb.captured(buf, got)
+                if self._mode_bb:
+                    raw = bytes(self._pbb.array()[:got])
+                else:
+                    raw = (jb.captured_short(buf, got) if use_short
+                           else jb.captured(buf, got))
                 if self._in_rate != RATE:
                     raw = _up2(raw)
                 self._push_in(raw)
@@ -1567,7 +1890,7 @@ def get_audio():
         except Exception as e:
             raise AudioError("Android: аудио не открылось: " + str(e)[:140])
     raise AudioError("Нет звука. ПК: pip install sounddevice. "
-                     "Android: разреши Pydroid 3 доступ к микрофону "
+                     "Android: дай приложению доступ к микрофону "
                      "в настройках Android")
 # ----------------------------------------------------------------------
 # ДИЗАЙН-СИСТЕМА
