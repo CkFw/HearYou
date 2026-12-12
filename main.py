@@ -22,6 +22,9 @@ def _android_request_permissions():
         request_permissions([
             Permission.RECORD_AUDIO,
             Permission.CAMERA,
+            # v3.5.48: нужен для копии файла в Download/HearYou на Android < 10
+            # (MediaStore.Downloads там нет). На Android 10+ система его игнорирует.
+            Permission.WRITE_EXTERNAL_STORAGE,
         ])
     except Exception:
         pass
