@@ -6,7 +6,9 @@ package.namelen = 10
 source.dir = .
 source.include_exts = py,png,jpg,kv,atlas,ico,json
 version = 3.5.38
-requirements = python3,kivy,certifi
+# v3.5.45: +pillow — без PIL на Android не собирается GIF «кружка»
+# (vmv_build_gif возвращал None → «Не удалось собрать кружок»)
+requirements = python3,kivy,certifi,pillow
 orientation = portrait
 fullscreen = False
 icon.filename = android_icon.png
