@@ -1138,46 +1138,105 @@ class CallMixin:
                         break
             except Exception:
                 pass
-            cam = Camera.open(cam_id)
-            pr = cam.getParameters()
             best = None
             try:
-                for s in pr.getSupportedPreviewSizes():
-                    w, h = s.width, s.height
-                    if best is None or abs(w * h - VID_W * VID_H) < \
-                            abs(best[0] * best[1] - VID_W * VID_H):
-                        best = (w, h)
+                pc = Camera.open(cam_id)
+                try:
+                    for s in pc.getParameters().getSupportedPreviewSizes():
+                        w, h = s.width, s.height
+                        if best is None or abs(w * h - VID_W * VID_H) < \
+                                abs(best[0] * best[1] - VID_W * VID_H):
+                            best = (w, h)
+                finally:
+                    pc.release()
             except Exception:
                 pass
-            if best:
-                pr.setPreviewSize(best[0], best[1])
-            try:
-                pr.setPreviewFormat(ImageFormat.NV21)
-            except Exception:
-                pass
-            cam.setParameters(pr)
-            try:
-                cam.setPreviewTexture(SurfaceTexture(0))
-            except Exception:
-                pass
-            cb = _PrevCb()
-            cam.setPreviewCallbackWithBuffer(cb)
             buf_sz = (best[0] * best[1] * 3 // 2) if best \
                 else (VID_W * VID_H * 3 // 2)
-            cam.addCallbackBuffer(bytearray(buf_sz))
-            cam.startPreview()
+            cb = _PrevCb()
+
+            # v3.5.44: открытие/настройка камеры вынесена в функцию — её же использует
+            # сторожевой таймер при зависании превью (повторное открытие).
+            def _open_cam():
+                c = Camera.open(cam_id)
+                pr = c.getParameters()
+                if best:
+                    pr.setPreviewSize(best[0], best[1])
+                try:
+                    pr.setPreviewFormat(ImageFormat.NV21)
+                except Exception:
+                    pass
+                c.setParameters(pr)
+                try:
+                    c.setPreviewTexture(SurfaceTexture(0))
+                except Exception:
+                    pass
+                c.setPreviewCallbackWithBuffer(cb)
+                # v3.5.44: НЕСКОЛЬКО буферов в пуле камеры. С одним буфером прошивка
+                # на части телефонов после первых кадров перестаёт вызывать callback
+                # (буфер всё время «занят») — отсюда зависание через ~3 секунды.
+                for _ in range(3):
+                    c.addCallbackBuffer(bytearray(buf_sz))
+                c.startPreview()
+                return c
+
+            cam = _open_cam()
             mqtt = str(call.get("key", "")).startswith("mqtt:")
             interval = 1.0 / (VID_FPS_MQTT if mqtt else VID_FPS_P2P)
             q = VID_Q_MQTT if mqtt else VID_Q
             seq = 0
             t0 = 0.0
+            # v3.5.44: сторожевой таймер — если кадры прекратились дольше чем на 4 с,
+            # перезапускаем превью (а при повторном сбое — переоткрываем камеру).
+            last_frame = time.time()
+            restarts = 0
             while (call is self.call and not call.get("stop")
                    and not call.get("cam_stop")):
                 if time.time() - t0 < interval or not cb.frames \
                         or call.get("scr_on"):
+                    if cb.frames:
+                        last_frame = time.time()
+                    elif time.time() - last_frame > 4.0:
+                        last_frame = time.time()
+                        restarts += 1
+                        okr = False
+                        try:
+                            cam.stopPreview()
+                        except Exception:
+                            pass
+                        try:
+                            cam.setPreviewCallbackWithBuffer(cb)
+                            for _ in range(3):
+                                cam.addCallbackBuffer(bytearray(buf_sz))
+                            cam.startPreview()
+                            okr = True
+                        except Exception:
+                            okr = False
+                        if not okr:
+                            # мягкий перезапуск не помог — переоткрываем камеру целиком
+                            try:
+                                cam.release()
+                            except Exception:
+                                pass
+                            for _try in range(3):
+                                try:
+                                    cam = _open_cam()
+                                    okr = True
+                                    break
+                                except Exception:
+                                    time.sleep(0.5)
+                            if not okr:
+                                self.post(self.app.on_call_status,
+                                          "Камера Android перестала отвечать", "bad")
+                                break
+                        if restarts <= 2:
+                            self.post(self.app.on_call_status,
+                                      "Камера подвисла — перезапущена автоматически",
+                                      "ok")
                     time.sleep(0.01)
                     continue
                 t0 = time.time()
+                last_frame = time.time()
                 data = cb.frames.popleft()
                 try:
                     cam.addCallbackBuffer(data)

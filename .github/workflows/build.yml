@@ -33,7 +33,7 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install kivy pyinstaller sounddevice numpy pillow pystray
+          pip install kivy pyinstaller sounddevice numpy pillow pystray opencv-python
 
       - name: Install Linux system libraries
         if: runner.os == 'Linux'
@@ -125,10 +125,28 @@ jobs:
           BUILDOZER_ALLOW_ROOT: '1'
         run: buildozer android debug
 
+      # v3.5.44: переподписываем APK стабильным ключом из репозитория, чтобы
+      # обновления приложения перестали стирать данные (чаты, ник)
+      - name: Re-sign APK with stable key
+        run: |
+          export SDK=/github/home/.buildozer/android/platform/android-sdk
+          BT=$SDK/build-tools/34.0.0
+          IN=$(ls bin/*.apk | head -n1)
+          $BT/zipalign -f 4 "$IN" bin/hearyou-aligned.apk
+          $BT/apksigner sign \
+            --ks "$GITHUB_WORKSPACE/hearyou.keystore" \
+            --ks-key-alias hearyou \
+            --ks-pass pass:hearyou123 \
+            --key-pass pass:hearyou123 \
+            --out bin/hearyou.apk bin/hearyou-aligned.apk
+          rm -f "$IN" bin/hearyou-aligned.apk
+          $BT/apksigner verify bin/hearyou.apk
+          ls -la bin/
+
       - uses: actions/upload-artifact@v4
         with:
           name: hearyou-android-apk
-          path: bin/*.apk
+          path: bin/hearyou.apk
           retention-days: 30
 
   release:

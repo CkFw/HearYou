@@ -641,6 +641,21 @@ class ComposeMixin:
         if _plat == "android":
             self._android_pick_file()
             return
+        # v3.5.44: на ПК сначала открываем СИСТЕМНЫЙ диалог ОС (настоящий проводник
+        # Windows / zenity в Linux), как просил пользователь; Kivy-выборщик остаётся
+        # запасным вариантом, если системного диалога нет.
+        native = self._native_pick_file()
+        if native == "__cancel__":
+            self.set_conn("Файл не выбран", "warn")
+            return
+        if native:
+            try:
+                size = os.path.getsize(native)
+            except Exception as e:
+                self.set_conn("Файл недоступен: " + repr(e)[:60], "warn")
+                return
+            self._file_confirm_ui(native, size)
+            return
         # v3.5.43: ПК — строительство диалога больше не может уронить приложение:
         # любой сбой внутри FileChooser раньше гасил процесс молча (exe без
         # консоли). Теперь вместо краха — понятное сообщение с текстом ошибки.
@@ -742,6 +757,96 @@ class ComposeMixin:
         row.add_widget(self._modal_btn("Отмена", GRAY_BTN,
                                        lambda i: self.close_modal()))
         self._show_modal("Отправить файл?", [info, row])
+
+    def _native_pick_file(self):
+        """v3.5.44: системный диалог выбора файла на ПК (нативный проводник ОС).
+
+        Возвращает путь, "__cancel__" (пользователь отказался) или None (системного
+        диалога нет — тогда вызывающий код откроет Kivy-выборщик).
+        """
+        try:
+            from kivy.utils import platform as _plat
+        except Exception:
+            _plat = ""
+        if _plat == "win":
+            try:
+                return self._win_pick_file()
+            except Exception:
+                traceback.print_exc()
+                return None
+        if _plat == "linux":
+            try:
+                import subprocess
+                r = subprocess.run(
+                    ["zenity", "--file-selection", "--title=Выбрать файл"],
+                    capture_output=True, text=True, timeout=3600)
+                p = (r.stdout or "").strip()
+                if r.returncode == 0 and p:
+                    return p
+                if r.returncode == 1:
+                    return "__cancel__"   # пользователь закрыл диалог
+                return None
+            except Exception:
+                return None
+        return None
+
+    def _win_pick_file(self):
+        """v3.5.44: Windows — диалог «Открыть» из comdlg32 (тот самый проводник).
+
+        Чистый ctypes, без сторонних пакетов. Блокирует поток UI до закрытия
+        диалога — это нормальное поведение модального окна."""
+        import ctypes
+        from ctypes import wintypes
+
+        class OPENFILENAMEW(ctypes.Structure):
+            _fields_ = [
+                ("lStructSize", wintypes.DWORD),
+                ("hwndOwner", wintypes.HWND),
+                ("hInstance", wintypes.HINSTANCE),
+                ("lpstrFilter", wintypes.LPCWSTR),
+                ("lpstrCustomFilter", wintypes.LPWSTR),
+                ("nMaxCustFilter", wintypes.DWORD),
+                ("nFilterIndex", wintypes.DWORD),
+                ("lpstrFile", wintypes.LPWSTR),
+                ("nMaxFile", wintypes.DWORD),
+                ("lpstrFileTitle", wintypes.LPWSTR),
+                ("nMaxFileTitle", wintypes.DWORD),
+                ("lpstrInitialDir", wintypes.LPCWSTR),
+                ("lpstrTitle", wintypes.LPCWSTR),
+                ("Flags", wintypes.DWORD),
+                ("nFileOffset", wintypes.WORD),
+                ("nFileExtension", wintypes.WORD),
+                ("lpstrDefExt", wintypes.LPCWSTR),
+                ("lCustData", wintypes.LPVOID),
+                ("lpfnHook", wintypes.LPVOID),
+                ("lpTemplateName", wintypes.LPCWSTR),
+            ]
+
+        OFN_EXPLORER = 0x00080000
+        OFN_FILEMUSTEXIST = 0x00001000
+        OFN_HIDEREADONLY = 0x00000004
+        buf = ctypes.create_unicode_buffer(32768)
+        start = os.path.expanduser("~")
+        for cand in (os.path.expanduser("~/Downloads"),
+                     os.path.expanduser("~/Documents"), start):
+            if os.path.isdir(cand):
+                start = cand
+                break
+        fn = OPENFILENAMEW()
+        fn.lStructSize = ctypes.sizeof(OPENFILENAMEW)
+        fn.lpstrFilter = "Все файлы\0*.*\0\0"
+        fn.lpstrFile = ctypes.cast(buf, wintypes.LPWSTR)
+        fn.nMaxFile = len(buf)
+        fn.lpstrInitialDir = start
+        fn.lpstrTitle = "Выбрать файл для отправки"
+        fn.Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_HIDEREADONLY
+        ok = ctypes.windll.comdlg32.GetOpenFileNameW(ctypes.byref(fn))
+        if ok:
+            return buf.value or None
+        # 0 без кода ошибки (CommDlgExtendedError() == 0) = пользователь нажал «Отмена»
+        if ctypes.windll.comdlg32.CommDlgExtendedError() == 0:
+            return "__cancel__"
+        return None
 
     def _android_pick_file(self):
         """v3.5.43: системный диалог Android (SAF, ACTION_OPEN_DOCUMENT).
