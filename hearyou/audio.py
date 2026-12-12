@@ -654,6 +654,17 @@ def vm_record_worker(st):
             st["err"] = "Микрофон недоступен: " + str(e)[:100]
     st["pcm"] = bytes(pcm)
     st["dur"] = time.time() - t0
+    # v3.5.47: диагностика обрезания ГС. Если звука сильно меньше, чем шло
+    # время записи — поток чтения не успевал за микрофоном, буфер AudioRecord
+    # переполнялся и Android выкидывал СТАРЫЕ данные (поэтому «не с 0
+    # начинает записывать»: начало теряется, конец есть).
+    if st["pcm"] and st["dur"] >= 3.0 and not st.get("err"):
+        _exp = int(st["dur"] * VM_RATE) * 2
+        _got = len(st["pcm"])
+        if _got < _exp * 0.7:
+            st["err"] = ("Запись отставала: "+ str(round(_got / 2 / VM_RATE, 1))
+                         + " с звука за " + str(round(st["dur"], 1))
+                         + " с записи (конвертация звука не успевала)")
     # v3.5.39: если запись есть, но данные — сплошные нули, не молчим:
     # ГС «без голоса» = источник микрофона молчит (диагностика).
     if st["pcm"] and st["pcm"].count(0) == len(st["pcm"]) and not st.get("err"):
@@ -1442,6 +1453,23 @@ class _JavaBytes:
             self._BO = autoclass("java.nio.ByteOrder")
         except Exception:
             pass
+        # v3.5.47: самопроверка bulk-пути ОДИН РАЗ при старте. Если pyjnius на
+        # устройстве не разруливает перегрузку ShortBuffer.put — каждый кадр
+        # молча падал в исключение и в медленный фолбэк (ГС снова обрезаны).
+        # Проверяем на маленьком массиве с известными значениями.
+        self._BBOK = False
+        if self._BB is not None and jarray is not None:
+            try:
+                _sa = jarray("h")(4)
+                for _i, _v in enumerate((-3, 0, 12345, -12346)):
+                    _sa[_i] = _v
+                _bb = self._BB.allocate(8).order(self._BO.LITTLE_ENDIAN)
+                _bb.asShortBuffer().put(_sa, 0, 4)
+                if bytes(_bb.array()) == array.array(
+                        "h", (-3, 0, 12345, -12346)).tobytes():
+                    self._BBOK = True
+            except Exception:
+                self._BBOK = False
         if jarray is None:
             Byte = autoclass("java.lang.Byte")
             Short = autoclass("java.lang.Short")
@@ -1483,13 +1511,14 @@ class _JavaBytes:
             # элементу (~50 мс на кадр 20 мс) — python-поток не успевал читать
             # AudioRecord, внутренний буфер переполнялся и терялось до 60%
             # сэмплов (ГС «12 секунд, слышно 5»).
-            if self._BB is not None:
+            if self._BBOK:
                 try:
                     bb = self._BB.allocate(got * 2).order(self._BO.LITTLE_ENDIAN)
                     bb.asShortBuffer().put(buf, 0, got)
                     return bytes(bb.array())
                 except Exception:
-                    pass
+                    # v3.5.47: разовое переключение на фолбэк — не роняем каждый кадр
+                    self._BBOK = False
             return array.array("h", buf[:got]).tobytes()
         raw = self._Arrays.copyOf(buf, got)
         if isinstance(raw, (bytes, bytearray)):
