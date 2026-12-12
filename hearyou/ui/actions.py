@@ -825,28 +825,49 @@ class ComposeMixin:
         OFN_EXPLORER = 0x00080000
         OFN_FILEMUSTEXIST = 0x00001000
         OFN_HIDEREADONLY = 0x00000004
-        buf = ctypes.create_unicode_buffer(32768)
-        start = os.path.expanduser("~")
-        for cand in (os.path.expanduser("~/Downloads"),
-                     os.path.expanduser("~/Documents"), start):
-            if os.path.isdir(cand):
-                start = cand
-                break
-        fn = OPENFILENAMEW()
-        fn.lStructSize = ctypes.sizeof(OPENFILENAMEW)
-        fn.lpstrFilter = "Все файлы\0*.*\0\0"
-        fn.lpstrFile = ctypes.cast(buf, wintypes.LPWSTR)
-        fn.nMaxFile = len(buf)
-        fn.lpstrInitialDir = start
-        fn.lpstrTitle = "Выбрать файл для отправки"
-        fn.Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_HIDEREADONLY
-        ok = ctypes.windll.comdlg32.GetOpenFileNameW(ctypes.byref(fn))
-        if ok:
-            return buf.value or None
-        # 0 без кода ошибки (CommDlgExtendedError() == 0) = пользователь нажал «Отмена»
-        if ctypes.windll.comdlg32.CommDlgExtendedError() == 0:
-            return "__cancel__"
-        return None
+        OFN_NOCHANGEDIR = 0x00000008
+
+        # v3.5.45: диалог открывается в ОТДЕЛЬНОМ потоке. Раньше GetOpenFileNameW
+        # крутил модальное окно прямо в потоке рендера Kivy (SDL/GL) — у части
+        # машин это роняло exe при нажатии «Файл». Паттерн «диалог в worker-потоке»
+        # штатный: диалог живёт в своём message loop, UI-поток просто ждёт результат.
+        res = [None]
+        ev = threading.Event()
+
+        def _dlg():
+            try:
+                buf = ctypes.create_unicode_buffer(32768)
+                start = os.path.expanduser("~")
+                for cand in (os.path.expanduser("~/Downloads"),
+                             os.path.expanduser("~/Documents"), start):
+                    if os.path.isdir(cand):
+                        start = cand
+                        break
+                fn = OPENFILENAMEW()
+                fn.lStructSize = ctypes.sizeof(OPENFILENAMEW)
+                fn.lpstrFilter = "Все файлы\0*.*\0\0"
+                fn.lpstrFile = ctypes.cast(buf, wintypes.LPWSTR)
+                fn.nMaxFile = len(buf)
+                fn.lpstrInitialDir = start
+                fn.lpstrTitle = "Выбрать файл для отправки"
+                fn.Flags = (OFN_EXPLORER | OFN_FILEMUSTEXIST
+                            | OFN_HIDEREADONLY | OFN_NOCHANGEDIR)
+                ok = ctypes.windll.comdlg32.GetOpenFileNameW(ctypes.byref(fn))
+                if ok:
+                    res[0] = buf.value or None
+                # 0 без кода ошибки (CommDlgExtendedError() == 0) = «Отмена»
+                elif ctypes.windll.comdlg32.CommDlgExtendedError() == 0:
+                    res[0] = "__cancel__"
+            except Exception:
+                traceback.print_exc()
+                res[0] = None
+            finally:
+                ev.set()
+
+        threading.Thread(target=_dlg, name="hy-filedlg",
+                         daemon=True).start()
+        ev.wait(timeout=3600.0)
+        return res[0]
 
     def _android_pick_file(self):
         """v3.5.43: системный диалог Android (SAF, ACTION_OPEN_DOCUMENT).
