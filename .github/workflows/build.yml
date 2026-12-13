@@ -172,11 +172,28 @@ jobs:
               print("all mirrors failed — p4a will try the original URL")
           PYEOF
 
-      - name: Build APK
+      # v3.5.51: repo1.maven.org и jcenter периодически отвечают 429 Too Many Requests
+      # на холодной сборке (сотни .pom одним раннером), а actions/cache сохраняет кэш только
+      # при успехе джобы — пустые коммиты-ретраи каждый раз начинали с холодного ~/.gradle
+      # и падали на том же месте. Ретраи ВНУТРИ джобы: /github/home/.gradle живёт между
+      # попытками, каждая следующая попытка качает всё меньше и доходит до конца.
+      - name: Build APK (with retries for Maven 429)
         env:
           BUILDOZER_ALLOW_ROOT: '1'
           CMAKE_POLICY_VERSION_MINIMUM: '3.5'
-        run: buildozer android debug
+          GRADLE_OPTS: '-Dorg.gradle.internal.http.socketTimeout=120000 -Dorg.gradle.internal.http.connectionTimeout=120000'
+        run: |
+          ok=""
+          for i in 1 2 3 4 5; do
+            echo "=== попытка сборки APK $i из 5 ==="
+            if buildozer android debug; then ok=1; break; fi
+            echo "попытка $i не удалась (обычно 429 от Maven Central) — жду 90с и пробую снова"
+            sleep 90
+          done
+          if [ -z "$ok" ]; then
+            echo "все 5 попыток провалились"
+            exit 1
+          fi
 
       # v3.5.44: переподписываем APK стабильным ключом из репозитория, чтобы
       # обновления приложения перестали стирать данные (чаты, ник)
