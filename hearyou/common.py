@@ -16,7 +16,7 @@ import struct
 import sys
 import threading
 import time
-VERSION = "3.5.51"
+VERSION = "3.5.52"
 
 PROTO = "hearyou/v1"
 NICK_RE = re.compile(r"^[a-z0-9_-]{3,20}$")
@@ -126,6 +126,30 @@ FILE_DIR = os.path.join(DATA_HOME, "hearyou_files")
 # отсюда «файлы битые». Разрешение WRITE_EXTERNAL_STORAGE запрашивается в main.py;
 # если его нет/память недоступна — молча остаёмся в приватной папке.
 _FILE_DIR_PUB = "/storage/emulated/0/Download/HearYou/files"
+
+# v3.5.52: приватная папка, зафиксированная на момент импорта. FILE_DIR — глобальная
+# ПЕРЕМЕННАЯ (ensure_file_dir() переключает её на общее хранилище), поэтому после
+# перезапуска, ДО первой передачи в этой сессии, file_final_path() смотрел в приватную
+# папку, а файлы лежат в Download/HearYou/files — отсюда «Не получен» в истории.
+_FILE_DIR_PRIV = os.path.join(DATA_HOME, "hearyou_files")
+
+
+def file_find_local(ts, name):
+    """v3.5.52: найти ПРИНЯТЫЙ файл на диске независимо от того, куда указывает
+    текущая FILE_DIR (общая/приватная папка). Отрисовка истории, превью и открытие
+    файлов после перезапуска обязаны искать в обоих местах. Возвращает путь или "."""
+    name = str(name or "")
+    if not name:
+        return ""
+    fname = "%d_%s" % (file_fid(ts), name)
+    for d in (FILE_DIR, _FILE_DIR_PRIV, _FILE_DIR_PUB):
+        try:
+            p = os.path.join(d, fname)
+            if os.path.isfile(p):
+                return p
+        except Exception:
+            pass
+    return ""
 
 
 def ensure_file_dir():

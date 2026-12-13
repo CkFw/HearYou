@@ -14,7 +14,7 @@ import traceback
 from hearyou.compat import _SOUND_OK, _TRAY_OK, pystray, winsound
 from hearyou.audio import _SDAudio, is_phone
 from hearyou.backend import Backend
-from hearyou.common import CONFIG_PATH, DATA_HOME, NICK_RE, VERSION, _RESOURCE_DIR, _SCRIPT_DIR, _bg_notify_cancel, _bg_notify_start, load_json
+from hearyou.common import CONFIG_PATH, DATA_HOME, NICK_RE, VERSION, _RESOURCE_DIR, _SCRIPT_DIR, _bg_notify_cancel, _bg_notify_start, ensure_file_dir, load_json
 from hearyou.design import BG, _apply_theme
 from hearyou.ui.actions import ComposeMixin
 from hearyou.ui.call_ui import CallUiMixin
@@ -141,6 +141,14 @@ class HearyouApp(RegScreenMixin, ChatScreenMixin, DrawerMixin, ChatViewMixin,
         except Exception:
             traceback.print_exc()
 
+        # v3.5.52: на Android сразу определяемся с папкой файлов (Download/HearYou/files
+        # при доступном хранилище) — раньше FILE_DIR переключалась только при первой
+        # передаче, и до неё поиск/превью принятых файлов смотрели не туда.
+        try:
+            ensure_file_dir()
+        except Exception:
+            pass
+
         from kivy.uix.screenmanager import Screen, ScreenManager
         sm = ScreenManager()
         self.sm = sm
@@ -151,6 +159,15 @@ class HearyouApp(RegScreenMixin, ChatScreenMixin, DrawerMixin, ChatViewMixin,
         chat.add_widget(self.build_chat_screen())
         sm.add_widget(chat)
         sm.current = "chat" if self._auto_login else "reg"
+
+        # v3.5.52: отрисовать восстановленные чаты СРАЗУ — restore_sessions() выше
+        # наполняет backend.sessions, но refresh_chat_list() раньше вызывался только
+        # по сетевым событиям (on_registered и пр.), и до коннекта боковая панель
+        # оставалась пустой: «чаты пропадают после перезахода».
+        try:
+            self.refresh_chat_list()
+        except Exception:
+            traceback.print_exc()
 
         Clock.schedule_interval(self._drain, 0.05)
         Clock.schedule_interval(self._net_tick, 2.0)

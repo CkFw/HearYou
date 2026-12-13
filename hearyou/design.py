@@ -36,7 +36,7 @@ import threading
 import time
 import traceback
 from hearyou.audio import is_phone, vm_dur_sec, vm_fallback_wave, vm_load_wave_ts, vm_sec_dur, vm_speed_label
-from hearyou.common import ACCENT, FG, FILE_DIR, FILE_IMG_EXT, FILE_PREFIX, IMG_THUMB_MAX, MUTED, VM_BAR_OFF, VM_BAR_ON, VM_PREFIX, _RESOURCE_DIR, _SCRIPT_DIR, _THUMB_PIL, _markup_unesc, clean_text, ensure_file_dir, esc, file_disp_name, file_final_path, file_parse, link_markup
+from hearyou.common import ACCENT, FG, FILE_DIR, FILE_IMG_EXT, FILE_PREFIX, IMG_THUMB_MAX, MUTED, VM_BAR_OFF, VM_BAR_ON, VM_PREFIX, _RESOURCE_DIR, _SCRIPT_DIR, _THUMB_PIL, _markup_unesc, clean_text, ensure_file_dir, esc, file_disp_name, file_final_path, file_find_local, file_parse, link_markup
 BG = (0.0706, 0.0784, 0.0941, 1)      # #121418 фон окна
 SURFACE = (0.098, 0.1098, 0.1333, 1)  # #191C22 шапка, панель ввода, drawer
 CARD = (0.1216, 0.1373, 0.1686, 1)    # #1F232B карточки, строки списка чатов
@@ -1180,8 +1180,11 @@ class BubbleRow(BoxLayout):
             if mine:
                 txt, col, frac, act = sz, TXT_MUTED, None, False
             else:
-                p = file_final_path(self.file_ts, self.file_name)
-                if os.path.isfile(p):
+                # v3.5.52: ищем файл в ОБОИХ хранилищах (общее Download/HearYou/files и
+                # приватное) — раньше после перезапуска FILE_DIR ещё указывала в приватную
+                # папку и файл помечался «Не получен», хотя он лежал в Загрузках.
+                p = file_find_local(self.file_ts, self.file_name)
+                if p:
                     txt, col, frac, act = (sz, TXT_MUTED, None, False)
                 else:
                     txt, col, frac, act = ("Не получен", RED_BTN, None, False)
@@ -1293,8 +1296,9 @@ class BubbleRow(BoxLayout):
             name = self.file_name or ""
             if os.path.splitext(name)[1].lower() not in FILE_IMG_EXT:
                 return
-            p = file_final_path(self.file_ts, name)
-            if not os.path.isfile(p):
+            # v3.5.52: превью тоже ищем в обоих хранилищах
+            p = file_find_local(self.file_ts, name)
+            if not p:
                 return
             # v3.5.27: мини-фото больше НЕ вставляем в бейдж расширения
             # (40dp) — там остаётся только текст «JPG»; фото показывает

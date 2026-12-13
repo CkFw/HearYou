@@ -16,7 +16,7 @@ import threading
 import time
 import traceback
 from hearyou.audio import AGC, HighPassFilter, VID_H, VID_W, _vmv_cam_open_android, circle_attach_audio, is_phone, soft_clip, vm_play_worker, vm_read_wav, vm_record_worker, vm_sec_dur, vmv_build_gif
-from hearyou.common import ACCENT_BTN, ADDR_RE, BAD, FG, FILE_AUD_EXT, FILE_DIR, FILE_IMG_EXT, FILE_MAX, FILE_MEDIA_EXT, FILE_MIME, FILE_PREFIX, FILE_SENT_PATH, MUTED, OK, VERSION, VMV_MAX_FRAMES, VMV_MAX_SEC, VM_MIN_SEC, VM_RATE, WARN, _row_ts, esc, file_fid, file_final_path, file_parse, human_size, load_json, open_url_external, short_path
+from hearyou.common import ACCENT_BTN, ADDR_RE, BAD, FG, FILE_AUD_EXT, FILE_DIR, FILE_IMG_EXT, FILE_MAX, FILE_MEDIA_EXT, FILE_MIME, FILE_PREFIX, FILE_SENT_PATH, MUTED, OK, VERSION, VMV_MAX_FRAMES, VMV_MAX_SEC, VM_MIN_SEC, VM_RATE, WARN, _row_ts, esc, file_fid, file_find_local, file_final_path, file_parse, human_size, load_json, open_url_external, short_path
 from hearyou.compat import _VIDEO_OK
 from hearyou.design import BG, FIELD, GRAY_BTN, RoundButton, TXT, TXT_MUTED, TXT_MUTED_HEX, _apply_theme, _btn_text, _recolor_tree, _set_icon_a, _theme_vals, status_label
 class ComposeMixin:
@@ -1139,7 +1139,8 @@ class ComposeMixin:
         if st is not None:
             if "path" in st:
                 return st["path"], st["name"]
-            return file_final_path(st["ts"], st["name"]), st["name"]
+            # v3.5.52: ищем в обоих хранилищах (общее/приватное)
+            return file_find_local(st["ts"], st["name"]), st["name"]
         for sess in be.sessions.values():
             sess.ensure_loaded()
             for row in sess.messages:
@@ -1151,7 +1152,8 @@ class ComposeMixin:
                     if row[1]:
                         sent = load_json(FILE_SENT_PATH, {}).get(str(fid), "")
                         return sent, name
-                    return file_final_path(ts, name), name
+                    # v3.5.52: ищем в обоих хранилищах (общее/приватное)
+                    return file_find_local(ts, name), name
         return "", ""
 
     def _show_image_viewer(self, path, name):
