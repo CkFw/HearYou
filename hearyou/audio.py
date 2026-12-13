@@ -460,8 +460,14 @@ def _android_open_mic(autoclass, jb, want_rate):
     marks = {}
 
     def _open(src):
+        # v3.5.50: внутренний буфер AudioRecord ЗАМЕТНО больше кадра (раньше 4 кадра
+        # = ~80 мс): пока python-цикл занят (GIL, GC, отрисовка UI), звук копится в
+        # java-буфере и НЕ ТЕРЯЕТСЯ. На прошивке пользователя цикл простаивал до 40%
+        # времени («read 8.3с» из 15.2с при 8.7с звука) — при буфере 80 мс каждая
+        # заминка = потеря звука (ГС «12 сек, слышно 5»). FRAME*20 = 400 мс задел.
         try:
-            rec = AudioRecord(src, rate, ch, fmt, max(minb, FRAME * 4))
+            rec = AudioRecord(src, rate, ch, fmt,
+                              max(minb * 8, FRAME * 20))
         except Exception:
             return None
         try:
@@ -1519,7 +1525,14 @@ class _JavaBytes:
 
     def __init__(self, autoclass, jarray):
         self._jarray = jarray
-        self._Refl = self._ByteCls = self._ShortCls = self._Arrays = None
+        self._Refl = self._ByteCls = self._ShortCls = None
+        # v3.5.50: java.util.Arrays нужен ВСЕГДА (bulk-copyOf в captured() —
+        # надёжное копирование переиспользуемых byte[]-буферов).
+        self._Arrays = None
+        try:
+            self._Arrays = autoclass("java.util.Arrays")
+        except Exception:
+            pass
         # v3.5.46: java.nio для bulk-конвертации short[] -> bytes (3 JNI-вызова
         # вместо поэлементного перебора, который не успевал за 20 мс кадром).
         self._BB = self._BO = None
@@ -1561,8 +1574,17 @@ class _JavaBytes:
     def captured(self, buf, got):
         """bytes из буфера после rec.read(buf, 0, n, 0)."""
         if self._jarray is not None:
-            # v3.5.49: memoryview поверх jarray — memcpy за один вызов C вместо
-            # поэлементной итерации JNI. Если буфер-протокол не поддержан — как раньше.
+            # v3.5.50: НАДЁЖНЫЙ bulk-путь — java.util.Arrays.copyOf делает свежий
+            # массив на java-стороне (один JNI-вызов), а возврат byte[] pyjnius
+            # конвертит целиком. Никаких повторных чтений переиспользуемого буфера —
+            # именно здесь бились файлы, отправленные с телефона (SAF-копия).
+            try:
+                raw = self._Arrays.copyOf(buf, got)
+                if isinstance(raw, (bytes, bytearray)):
+                    return bytes(raw)
+                return bytes((x & 0xFF) for x in raw)
+            except Exception:
+                pass
             try:
                 return bytes(memoryview(buf)[:got])
             except Exception:

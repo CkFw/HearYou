@@ -931,43 +931,68 @@ class ComposeMixin:
             jb = _JavaBytes(autoclass, ja)
             resolver = activity.getContentResolver()
             name = None
+            src_size = -1   # v3.5.50: заявленный размер документа (для проверки копии)
             try:
                 cur = resolver.query(uri, None, None, None, None)
                 if cur is not None:
                     try:
                         if cur.moveToFirst():
-                            col = (autoclass("android.provider.OpenableColumns")
-                                   .DISPLAY_NAME)
-                            idx = cur.getColumnIndex(col)
+                            _oc = autoclass("android.provider.OpenableColumns")
+                            idx = cur.getColumnIndex(_oc.DISPLAY_NAME)
                             if idx >= 0:
                                 name = cur.getString(idx)
+                            idx = cur.getColumnIndex(_oc.SIZE)
+                            if idx >= 0 and not cur.isNull(idx):
+                                src_size = cur.getLong(idx)
                     finally:
                         cur.close()
             except Exception:
                 name = None
+                src_size = -1
             name = os.path.basename(str(name or ""))[:80] or "file"
             cache = str(activity.getCacheDir().getAbsolutePath())
             out_dir = os.path.join(cache, "pick")
             os.makedirs(out_dir, exist_ok=True)
             out_path = os.path.join(out_dir, name)
-            inp = resolver.openInputStream(uri)
-            try:
-                buf = jb.make(49152)
-                with open(out_path, "wb") as f:
-                    while True:
-                        try:
-                            n = inp.read(buf, 0, 49152)
-                        except Exception:
-                            n = -1
-                        if n <= 0:
-                            break
-                        f.write(jb.captured(buf, n))
-            finally:
+            def _copy_once():
+                # v3.5.50: одна попытка копии. Раньше ЛЮБОЕ исключение inp.read
+                # молча рвало копию (n=-1 -> break): файл уходил ОБРЕЗАННЫМ, а
+                # sha256 offer'а считался по этой же битой копии — проверка на
+                # приёмнике её пропускала (телефон -> ПК «битые»). Теперь читаем
+                # с 3 повторами и сверяем размер с заявленным документом.
+                inp = resolver.openInputStream(uri)
+                copied = 0
                 try:
-                    inp.close()
-                except Exception:
-                    pass
+                    buf = jb.make(49152)
+                    with open(out_path, "wb") as f:
+                        while True:
+                            n = -1
+                            for _try in range(3):
+                                try:
+                                    n = inp.read(buf, 0, 49152)
+                                    break
+                                except Exception:
+                                    time.sleep(0.05)
+                            if n <= 0:
+                                break
+                            f.write(jb.captured(buf, n))
+                            copied += n
+                    return copied
+                finally:
+                    try:
+                        inp.close()
+                    except Exception:
+                        pass
+
+            _copy_once()
             size = os.path.getsize(out_path)
+            if src_size >= 0 and size != src_size:
+                # размер не сошёлся — одна повторная копия, потом честная ошибка
+                _copy_once()
+                size = os.path.getsize(out_path)
+                if size != src_size:
+                    raise IOError("копия %d из %d байт — источник не читается"
+                                  % (size, src_size))
             Clock.schedule_once(
                 lambda dt, p=out_path, s=size: self._file_confirm_ui(p, s))
         except Exception as e:
