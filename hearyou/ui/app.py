@@ -132,6 +132,15 @@ class HearyouApp(RegScreenMixin, ChatScreenMixin, DrawerMixin, ChatViewMixin,
             # строится от пустого ника и пир не может расшифровать.
             self.backend.my_nick = nick
 
+        # v3.5.51: чаты восстанавливаются СРАЗУ при старте, а не только в
+        # on_registered (который ждёт готовности сети). Раньше после
+        # перезапуска боковая панель оставалась пустой до момента
+        # подключения — выглядело как «чаты пропали после перезахода».
+        try:
+            self.backend.restore_sessions()
+        except Exception:
+            traceback.print_exc()
+
         from kivy.uix.screenmanager import Screen, ScreenManager
         sm = ScreenManager()
         self.sm = sm

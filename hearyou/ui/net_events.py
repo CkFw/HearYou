@@ -56,7 +56,13 @@ class EventsMixin:
         # v3.5.15: замеры старта пишутся в hearyou_diag.txt (строки "boot:"),
         # чтобы по факту видеть, что тормозит, если проблемы останутся.
         _t0 = time.time()
-        self.backend.restore_sessions()
+        # v3.5.51: restore не должен ронять on_registered (drain глотает
+        # исключение — сайдбар оставался бы пустым молча). Чаты обычно уже
+        # восстановлены при старте (см. app.build) — здесь только довосстановление.
+        try:
+            self.backend.restore_sessions()
+        except Exception:
+            traceback.print_exc()
         _t1 = time.time()
         # v3.5.16: на старте пересобираем синхронно — иначе строка boot: list=
         # замеряла бы только планирование, а не реальную работу
