@@ -36,7 +36,7 @@ import threading
 import time
 import traceback
 from hearyou.audio import is_phone, vm_dur_sec, vm_fallback_wave, vm_load_wave_ts, vm_sec_dur, vm_speed_label
-from hearyou.common import ACCENT, FG, FILE_DIR, FILE_IMG_EXT, FILE_PREFIX, IMG_THUMB_MAX, MUTED, VM_BAR_OFF, VM_BAR_ON, VM_PREFIX, _RESOURCE_DIR, _SCRIPT_DIR, _THUMB_PIL, _markup_unesc, clean_text, esc, file_disp_name, file_final_path, file_parse, link_markup
+from hearyou.common import ACCENT, FG, FILE_DIR, FILE_IMG_EXT, FILE_PREFIX, IMG_THUMB_MAX, MUTED, VM_BAR_OFF, VM_BAR_ON, VM_PREFIX, _RESOURCE_DIR, _SCRIPT_DIR, _THUMB_PIL, _markup_unesc, clean_text, ensure_file_dir, esc, file_disp_name, file_final_path, file_parse, link_markup
 BG = (0.0706, 0.0784, 0.0941, 1)      # #121418 фон окна
 SURFACE = (0.098, 0.1098, 0.1333, 1)  # #191C22 шапка, панель ввода, drawer
 CARD = (0.1216, 0.1373, 0.1686, 1)    # #1F232B карточки, строки списка чатов
@@ -786,7 +786,9 @@ def img_thumb_path(p):
         name = hashlib.sha256(("%s|%d|%d" % (p, st.st_size,
                                              int(st.st_mtime)))
                               .encode("utf-8")).hexdigest()[:24]
-        return os.path.join(FILE_DIR, ".thumbs", name + ".jpg")
+        # v3.5.49: ensure_file_dir() — FILE_DIR может переключиться на общее
+        # хранилище после старта, миниатюры должны лежать там же, где файлы.
+        return os.path.join(ensure_file_dir(), ".thumbs", name + ".jpg")
     except Exception:
         return None
 

@@ -11,7 +11,7 @@ import time
 import traceback
 import zlib
 from hearyou.audio import vm_marker, vm_save_wav
-from hearyou.common import FILE_ACK_EVERY, FILE_AUTO_RETRY, FILE_CHUNK, FILE_CHUNK_TRIES, FILE_DEAD_T, FILE_DIR, FILE_MAX, FILE_OFFER_TIMEOUT, FILE_PACE_MQTT, FILE_PACE_P2P, FILE_RETRY_PAUSE, FILE_RX_IDLE_T, FILE_SENT_PATH, FILE_WIN_MAX, FILE_WIN_MIN, FILE_WIN_STALL, FILE_WIN_START, MSG_FAIL_TIMEOUT, PEERS_PATH, VM_RATE, VM_RELAY_LIMIT, file_fid, file_final_path, file_marker, human_size, load_json, load_store, open_sealed, save_json, save_store, seal_bytes
+from hearyou.common import FILE_ACK_EVERY, FILE_AUTO_RETRY, FILE_CHUNK, FILE_CHUNK_TRIES, FILE_DEAD_T, FILE_DIR, FILE_MAX, FILE_OFFER_TIMEOUT, FILE_PACE_MQTT, FILE_PACE_P2P, FILE_RETRY_PAUSE, FILE_RX_IDLE_T, FILE_SENT_PATH, FILE_WIN_MAX, FILE_WIN_MIN, FILE_WIN_STALL, FILE_WIN_START, MSG_FAIL_TIMEOUT, PEERS_PATH, VM_RATE, VM_RELAY_LIMIT, ensure_file_dir, file_fid, file_final_path, file_marker, human_size, load_json, load_store, open_sealed, save_json, save_store, seal_bytes
 from hearyou.history import delete_history_entry
 class MessagingMixin:
     def _live_send(self, key, st):
@@ -603,7 +603,9 @@ class FileMixin:
         name = str(info["name"])
         size = int(info["size"])
         n = int(info["n"])
-        os.makedirs(FILE_DIR, exist_ok=True)
+        # v3.5.49: принимаем в общее хранилище (Download/HearYou/files), если доступно —
+        # как в Pydroid-монолите; иначе приватная папка.
+        os.makedirs(ensure_file_dir(), exist_ok=True)
         part = file_final_path(ts, name) + ".part"
         resume = set()
         meta = self._rx_meta_load(part)

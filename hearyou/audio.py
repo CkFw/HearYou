@@ -406,6 +406,12 @@ _MIC_READ_SHORT = [False]
 # в java-буфер, pyjnius НЕ маршалит массив поэлементно (самый быстрый путь).
 _MIC_READ_BB = [False]
 
+# v3.5.49: победитель прошлой пробы (src, mode, rate, src_name, peaks). Первая запись ГС
+# после старта теряла первые ~1-1.5 с речи в пробе (4 источника по ~160 мс + переоткрытие)
+# — «не с 0 начинает записывать». Кэш: со второй записи открываем AudioRecord СРАЗУ с
+# готовыми параметрами, без пробы — старт мгновенный.
+_MIC_CACHE = [None]
+
 
 def _android_open_mic(autoclass, jb, want_rate):
     """v3.5.41: открывает AudioRecord с ПЕРЕБОРОМ источников, выбирая ЖИВОЙ.
@@ -481,6 +487,16 @@ def _android_open_mic(autoclass, jb, want_rate):
             rec.release()
         except Exception:
             pass
+
+    # v3.5.49: если проба уже проходила на этом rate — открываем сразу победителя кэша.
+    _c = _MIC_CACHE[0]
+    if _c is not None and _c[2] == rate:
+        rec = _open(_c[0])
+        if rec is not None:
+            _MIC_READ_SHORT[0] = (_c[1] == "short")
+            _MIC_READ_BB[0] = (_c[1] == "bb")
+            return rec, rate, _c[3], _c[4]
+        _MIC_CACHE[0] = None   # кэш протух (пропало разрешение и т.п.) — пробуем заново
 
     best = None
     marks = {}
@@ -568,6 +584,7 @@ def _android_open_mic(autoclass, jb, want_rate):
         for n, _s in srcs)
     if best is not None:
         peaks += " [режим " + best[3] + "]"   # v3.5.48
+        _MIC_CACHE[0] = (best[2], best[3], rate, best[1], peaks)   # v3.5.49
     if best is None:
         return None, want_rate, "", peaks
     rec = _open(best[2])
@@ -632,7 +649,10 @@ def vm_record_worker(st):
             # JNI-путь даёт живой звук (byte[] на части прошивок молча возвращает нули)
             # v3.5.48: preferred-режим bb — rec.read(ByteBuffer,...): данные
             # приходят прямо в java-буфер, БЕЗ поэлементного маршалинга pyjnius
-            nb = FRAME if rate == RATE else FRAME // 2
+            # v3.5.49: чанк 100 мс (5 кадров) вместо 20 мс — в 5 раз меньше JNI-вызовов
+            # rec.read на секунду записи; для ГС задержка не важна, а нагрузка на
+            # маршалинг pyjnius падает втрое-впятеро.
+            nb = (FRAME if rate == RATE else FRAME // 2) * 5
             mode_bb = False
             pbb = None
             if _MIC_READ_BB[0]:
@@ -1541,6 +1561,12 @@ class _JavaBytes:
     def captured(self, buf, got):
         """bytes из буфера после rec.read(buf, 0, n, 0)."""
         if self._jarray is not None:
+            # v3.5.49: memoryview поверх jarray — memcpy за один вызов C вместо
+            # поэлементной итерации JNI. Если буфер-протокол не поддержан — как раньше.
+            try:
+                return bytes(memoryview(buf)[:got])
+            except Exception:
+                pass
             return bytes((x & 0xFF) for x in buf[:got])
         raw = self._Arrays.copyOf(buf, got)
         if isinstance(raw, (bytes, bytearray)):
@@ -1560,12 +1586,19 @@ class _JavaBytes:
         на части прошивок именно он возвращает реальные данные, а byte[] — нули.
         """
         if self._jarray is not None:
-            # v3.5.46: bulk через java.nio.ByteBuffer — 3 JNI-вызова (allocate,
-            # put, array) вместо ~320 поэлементных обращений к jarray.
+            # v3.5.49: САМЫЙ быстрый путь — memoryview поверх short[] jarray
+            # (буфер-протокол pyjnius): O(1) memcpy без единого JNI-вызова.
+            # Если не поддержан — v3.5.46 bulk через java.nio.ByteBuffer — 3 JNI-вызова.
             # Прежний `array.array("h", buf[:got])` итерировал short[] по одному
             # элементу (~50 мс на кадр 20 мс) — python-поток не успевал читать
             # AudioRecord, внутренний буфер переполнялся и терялось до 60%
             # сэмплов (ГС «12 секунд, слышно 5»).
+            try:
+                mv = memoryview(buf)
+                if mv.nbytes >= got * 2:
+                    return mv[:got].tobytes()
+            except Exception:
+                pass   # буфер-протокол не поддержан — дальше по цепочке
             if self._BBOK:
                 try:
                     bb = self._BB.allocate(got * 2).order(self._BO.LITTLE_ENDIAN)
