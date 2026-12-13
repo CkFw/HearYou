@@ -143,24 +143,38 @@ class SessionsMixin:
             traceback.print_exc()
 
     def restore_sessions(self):
-        """Восстановить чаты в боковой панели из сохранённой истории."""
+        """Восстановить чаты в боковой панели из сохранённой истории.
+        v3.5.51: счётчики источников пишутся в hearyou_diag.txt (boot: chats ...)
+        — по ним видно, на каком слое пропали чаты (файлы/БД/legacy)."""
+        _n_bin = [0]
+
         def _restore(key, rows):
-            if (not key or key in self.sessions
-                    or not isinstance(rows, list) or not rows):
-                return
-            nick = key[5:] if key.startswith("mqtt:") \
-                else self._nick_from_peers(key)
+            # v3.5.51: каждый чат восстанавливается изолированно — битый ключ
+            # больше не убивает весь restore, а результат учитывается в диаг.
             try:
-                sess = Session(self, key, nick or None)
+                if (not key or key in self.sessions
+                        or not isinstance(rows, list) or not rows):
+                    return False
+                nick = key[5:] if key.startswith("mqtt:") \
+                    else self._nick_from_peers(key)
+                try:
+                    sess = Session(self, key, nick or None)
+                except Exception:
+                    return False
+                try:
+                    last = rows[-1]
+                    # v3.5.51: было len(last) == 4, а строки истории 6-элементные
+                    # [text, mine, system, ts, st, mid] — last_active всегда
+                    # оставался 0, сортировка списка чатов сбивалась.
+                    if isinstance(last, list) and len(last) >= 4:
+                        sess.last_active = float(last[3]) or sess.last_active
+                except Exception:
+                    pass
+                self.sessions[key] = sess
+                _n_bin[0] += 1
+                return True
             except Exception:
-                return
-            try:
-                last = rows[-1]
-                if isinstance(last, list) and len(last) == 4:
-                    sess.last_active = float(last[3]) or sess.last_active
-            except Exception:
-                pass
-            self.sessions[key] = sess
+                return False
 
         # v3.2.6: по файлу на чат
         try:
@@ -188,19 +202,36 @@ class SessionsMixin:
                 except OSError:
                     pass
             _restore(key, rows)
+        _n_restored = _n_bin[0]
+        _n_db = 0
         # v3.5.5: чаты, живущие в БД (включая уже мигрировавшие)
         # v3.5.15: на старте читаем только ХВОСТ (1 строку) — раньше здесь
         # расшифровывалась вся история каждого чата (плюс ещё раз в
         # Session.__init__ = двойная расшифровка всего в UI-потоке).
         # Хвоста достаточно: _restore берёт из него last_active для сортировки
         # списка чатов; полная история догрузится при открытии чата.
+        _before = len(self.sessions)
         for db_key in hist_all_chats():
             if db_key and db_key not in self.sessions:
                 _restore(db_key, load_history_tail(db_key, 1))
+        _n_db = len(self.sessions) - _before
         # старый общий файл — чаты, ещё не мигрировавшие по одному
         for key, rows in list(load_store(HISTORY_PATH, {}).items()):
             if key not in self.sessions:
                 _restore(key, rows)
+        # v3.5.51: диагностика восстановления — в hearyou_diag.txt строка
+        # "boot: chats ..." показывает, сколько чатов нашёл каждый источник.
+        # Если чаты пропадут и после этого — по строке сразу видно слой.
+        try:
+            from hearyou.common import DATA_HOME
+            with open(os.path.join(DATA_HOME, "hearyou_diag.txt"), "a",
+                      encoding="utf-8") as _f:
+                _f.write("boot: chats bin=%d db=%d legacy=%d total=%d\n"
+                         % (_n_restored, _n_db,
+                            len(self.sessions) - _n_restored - _n_db,
+                            len(self.sessions)))
+        except Exception:
+            pass
 
     def find_by_nick(self, nick):
         nick = (nick or "").strip().lower()

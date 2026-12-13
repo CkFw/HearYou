@@ -954,12 +954,75 @@ class ComposeMixin:
             out_dir = os.path.join(cache, "pick")
             os.makedirs(out_dir, exist_ok=True)
             out_path = os.path.join(out_dir, name)
+            def _copy_java():
+                # v3.5.51: копия ВСЁМИ СИЛАМИ Java — FileChannel.transferFrom.
+                # Раньше байты шли через JNI в Python (inp.read в jarray +
+                # jb.captured), и именно это звено выдавало битые файлы
+                # телефон -> ПК на части прошивок (sha256 offer'а считался по
+                # той же битой копии, приёмник её пропускал). Теперь поток
+                # content:// переливается в файл самим Android (Channels +
+                # FileChannel), Python трогает только готовый файл с диска
+                # (размер и sha256). Работает с API 1.
+                Channels = autoclass("java.nio.channels.Channels")
+                FOS = autoclass("java.io.FileOutputStream")
+                inp = resolver.openInputStream(uri)
+                copied = 0
+                try:
+                    for _attempt in range(3):
+                        try:
+                            fos = FOS(out_path)
+                            try:
+                                ch_out = fos.getChannel()
+                                ch_in = Channels.newChannel(inp)
+                                try:
+                                    pos = 0
+                                    while True:
+                                        n = ch_out.transferFrom(ch_in, pos,
+                                                                1 << 20)
+                                        if n <= 0:
+                                            break
+                                        pos += n
+                                    copied = pos
+                                finally:
+                                    try:
+                                        ch_in.close()
+                                    except Exception:
+                                        pass
+                                    try:
+                                        ch_out.close()
+                                    except Exception:
+                                        pass
+                            finally:
+                                try:
+                                    fos.close()
+                                except Exception:
+                                    pass
+                            break
+                        except Exception:
+                            if _attempt == 2:
+                                raise
+                            time.sleep(0.05)
+                            try:
+                                inp.close()
+                            except Exception:
+                                pass
+                            inp = resolver.openInputStream(uri)
+                    return copied
+                finally:
+                    try:
+                        inp.close()
+                    except Exception:
+                        pass
+
             def _copy_once():
-                # v3.5.50: одна попытка копии. Раньше ЛЮБОЕ исключение inp.read
-                # молча рвало копию (n=-1 -> break): файл уходил ОБРЕЗАННЫМ, а
-                # sha256 offer'а считался по этой же битой копии — проверка на
-                # приёмнике её пропускала (телефон -> ПК «битые»). Теперь читаем
-                # с 3 повторами и сверяем размер с заявленным документом.
+                # v3.5.51: основной путь — чисто Java (_copy_java); старый
+                # pyjnius-путь оставлен как запасной, если автоклассы каналов
+                # недоступны (практически невозможно, Channels есть с API 1).
+                try:
+                    return _copy_java()
+                except Exception:
+                    traceback.print_exc()
+                # v3.5.50: читаем с 3 повторами и сверяем размер с заявленным.
                 inp = resolver.openInputStream(uri)
                 copied = 0
                 try:
