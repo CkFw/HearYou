@@ -134,6 +134,44 @@ jobs:
           ln -sf /opt/cmake3/bin/cmake /usr/bin/cmake
           cmake --version | head -1
 
+      # v3.5.51: download.savannah.gnu.org (оттуда p4a берёт freetype для
+      # sdl2_ttf) периодически зависает/отдаёт 502-504 — из-за этого сыпались
+      # целые сборки. Прогреваем кэш p4a с зеркал: если архив уже в кэше с
+      # маркером, p4a скачивание пропускает (pythonforandroid/recipe.py:
+      # packages_path/<recipe>/.mark-<file>). Все зеркала отдают байт-в-байт
+      # тот же tarball (sha256 3a60d391...). Если зеркала недоступны — не роняем
+      # шаг: p4a попробует основной адрес сам.
+      - name: Warm p4a cache (freetype via mirrors)
+        run: |
+          python3 - <<'PYEOF'
+          import os, urllib.request
+          d = "/github/home/.buildozer/android/packages/freetype"
+          f = os.path.join(d, "freetype-2.10.1.tar.gz")
+          m = os.path.join(d, ".mark-freetype-2.10.1.tar.gz")
+          os.makedirs(d, exist_ok=True)
+          if os.path.exists(f) and os.path.exists(m):
+              print("freetype already cached")
+              raise SystemExit(0)
+          urls = [
+              "https://download-mirror.savannah.gnu.org/releases/freetype/freetype-2.10.1.tar.gz",
+              "https://mirror.netcologne.de/savannah/freetype/freetype-2.10.1.tar.gz",
+              "https://ftp.acc.umu.se/mirror/gnu.org/savannah/freetype/freetype-2.10.1.tar.gz",
+          ]
+          for u in urls:
+              try:
+                  data = urllib.request.urlopen(u, timeout=60).read()
+                  if len(data) < 1000000:
+                      raise IOError("too small: %d" % len(data))
+                  open(f, "wb").write(data)
+                  open(m, "w").close()
+                  print("cached from", u, len(data), "bytes")
+                  break
+              except Exception as e:
+                  print("mirror failed:", u, e)
+          else:
+              print("all mirrors failed — p4a will try the original URL")
+          PYEOF
+
       - name: Build APK
         env:
           BUILDOZER_ALLOW_ROOT: '1'
