@@ -49,6 +49,10 @@ class Backend(BusMixin, NodeMixin, RelayMixin, SessionsMixin,
         self._kx_keys = {}
         self._kx_peer_pub = {}
         self._kx_sent = set()
+        # v3.5.54: id последнего ключа сессии по нику — по смене ключа обнуляем
+        # replay-счётчики (см. _cb_kx), иначе после перезахода одной стороны
+        # tx/rx-окна расходятся и все пакеты падают как replay
+        self._kx_keyid = {}
         # v3.2.6: TOFU-пины ников (кэш + предупреждение один раз)
         self._auth_pins = {}
         self._auth_warned = set()
