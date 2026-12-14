@@ -12,6 +12,7 @@ from kivy.uix.label import Label
 from kivy.uix.scrollview import ScrollView
 from kivy.uix.slider import Slider
 import os
+import sys
 import threading
 import time
 import traceback
@@ -1389,25 +1390,45 @@ class ComposeMixin:
             # ПК: системное открытие средствами ОС. Раньше ветка выбиралась
             # по is_phone() (размер окна) — в узком окне на ПК код пытался
             # открыть файл через pyjnius и всегда падал.
+            # v3.5.55: раньше ЛЮБАЯ ошибка os.startfile молча глоталась, а
+            # webbrowser.open() возвращает True почти всегда — пользователь
+            # видел «Открываю: …», а ничего не происходило (выглядело как
+            # «полученный .mp4 не открывается»). Теперь: честная проверка
+            # существования, запасной способ Windows (cmd /c start) и РЕАЛЬНЫЙ
+            # текст ошибки в модалке.
             try:
-                if hasattr(os, "startfile"):
+                if not os.path.exists(path):
+                    open_err = "файл не найден: " + path
+                elif hasattr(os, "startfile"):
                     try:
                         os.startfile(path)  # Windows
                         opened = True
-                    except Exception:
-                        pass   # нет ассоциации — попробуем браузер ниже
-                if not opened:
+                    except Exception as _e:
+                        open_err = str(_e)[:120]
+                        # запасной способ: ShellExecute через cmd start
+                        try:
+                            import subprocess
+                            subprocess.Popen(["cmd", "/c", "start", "", path])
+                            opened = True
+                        except Exception as _e2:
+                            open_err = str(_e2)[:120]
+                if not opened and not open_err:
                     import subprocess
                     subprocess.Popen(["xdg-open", path])
                     opened = True
-            except Exception:
+            except Exception as _e:
+                open_err = str(_e)[:120]
                 opened = False
-            if not opened:
+            if not opened and sys.platform != "win32":
+                # браузер — последний шанс ТОЛЬКО не на Windows: там он
+                # «открывает» даже несуществующий file:// URL и маскирует
+                # настоящую проблему
                 try:
                     import webbrowser
-                    webbrowser.open("file:///" + path.replace("\\", "/"))
-                    opened = True
-                except Exception:
+                    opened = bool(webbrowser.open(
+                        "file:///" + path.replace("\\", "/")))
+                except Exception as _e:
+                    open_err = str(_e)[:120]
                     opened = False
         else:
             # Android: Intent ACTION_VIEW.
@@ -1435,31 +1456,69 @@ class ComposeMixin:
                     # файлы как не открывались, так и не открывались.
                     MediaStoreDL = autoclass(
                         "android.provider.MediaStore$Downloads")
+                    ContentUris = autoclass("android.content.ContentUris")
                     Environment = autoclass("android.os.Environment")
                     act = autoclass("org.kivy.android.PythonActivity").mActivity
                     cr = act.getContentResolver()
-                    vals = ContentValues()
-                    vals.put("_display_name", os.path.basename(path))
-                    vals.put("mime_type", _mime)
-                    vals.put("relative_path",
-                             Environment.DIRECTORY_DOWNLOADS + "/HearYou")
-                    uri = cr.insert(MediaStoreDL.EXTERNAL_CONTENT_URI, vals)
-                    if uri is not None:
-                        out = cr.openOutputStream(uri)
+                    _fname = os.path.basename(path)
+                    _rpath = (Environment.DIRECTORY_DOWNLOADS + "/HearYou")
+                    try:
+                        _fsize = os.path.getsize(path)
+                    except Exception:
+                        _fsize = 0
+                    # v3.5.55: ищем УЖЕ существующую копию (то же имя + та же
+                    # папка + тот же размер). Раньше КАЖДОЕ открытие вставляло
+                    # новую строку MediaStore — файл бесконечно дублировался в
+                    # Загрузках при каждой попытке открыть.
+                    try:
+                        cur = cr.query(
+                            MediaStoreDL.EXTERNAL_CONTENT_URI,
+                            ["_id", "_size"],
+                            "_display_name=? AND relative_path=?",
+                            [_fname, _rpath], None)
+                    except Exception:
+                        cur = None
+                    if cur is not None:
                         try:
-                            with open(path, "rb") as f:
-                                while True:
-                                    _b = f.read(65536)
-                                    if not _b:
-                                        break
-                                    out.write(_b)
-                            out.flush()
+                            while cur.moveToNext():
+                                try:
+                                    _id = cur.getLong(0)
+                                    _sz = cur.getLong(1)
+                                except Exception:
+                                    continue
+                                if _fsize and _sz and _sz != _fsize:
+                                    continue  # имя то же, содержимое другое
+                                content_uri = ContentUris.withAppendedId(
+                                    MediaStoreDL.EXTERNAL_CONTENT_URI, _id)
+                                break
                         finally:
                             try:
-                                out.close()
+                                cur.close()
                             except Exception:
                                 pass
-                        content_uri = uri
+                    if content_uri is None:
+                        vals = ContentValues()
+                        vals.put("_display_name", _fname)
+                        vals.put("mime_type", _mime)
+                        vals.put("relative_path", _rpath)
+                        uri = cr.insert(MediaStoreDL.EXTERNAL_CONTENT_URI,
+                                        vals)
+                        if uri is not None:
+                            out = cr.openOutputStream(uri)
+                            try:
+                                with open(path, "rb") as f:
+                                    while True:
+                                        _b = f.read(65536)
+                                        if not _b:
+                                            break
+                                        out.write(_b)
+                                out.flush()
+                            finally:
+                                try:
+                                    out.close()
+                                except Exception:
+                                    pass
+                            content_uri = uri
                 except Exception:
                     traceback.print_exc()
                     content_uri = None
@@ -1476,12 +1535,17 @@ class ComposeMixin:
                         "HearYou")
                     os.makedirs(ddir, exist_ok=True)
                     dpath = os.path.join(ddir, os.path.basename(path))
-                    with open(path, "rb") as f1, open(dpath, "wb") as f2:
-                        while True:
-                            _b = f1.read(65536)
-                            if not _b:
-                                break
-                            f2.write(_b)
+                    # v3.5.55: копия уже лежит там же и того же размера — НЕ
+                    # копируем заново (дублирование при каждом открытии)
+                    if not (os.path.isfile(dpath)
+                            and os.path.getsize(dpath)
+                            == os.path.getsize(path)):
+                        with open(path, "rb") as f1, open(dpath, "wb") as f2:
+                            while True:
+                                _b = f1.read(65536)
+                                if not _b:
+                                    break
+                                f2.write(_b)
                     saved_pub = dpath
                 except Exception:
                     traceback.print_exc()

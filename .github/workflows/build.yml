@@ -53,6 +53,7 @@ jobs:
           --hidden-import pystray._util.win32
           --add-data "call.png${{ matrix.sep }}."
           --add-data "icon.ico${{ matrix.sep }}."
+          --add-data "android_icon.png${{ matrix.sep }}."
           main.py
         if: runner.os == 'Linux'
 
@@ -68,6 +69,7 @@ jobs:
           --hidden-import pystray._util.win32
           --add-data "call.png${{ matrix.sep }}."
           --add-data "icon.ico${{ matrix.sep }}."
+          --add-data "android_icon.png${{ matrix.sep }}."
           main.py
         if: runner.os == 'Windows'
 
