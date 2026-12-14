@@ -14,7 +14,7 @@ import traceback
 from hearyou.compat import _SOUND_OK, _TRAY_OK, pystray, winsound
 from hearyou.audio import _SDAudio, is_phone
 from hearyou.backend import Backend
-from hearyou.common import CONFIG_PATH, NICK_RE, VERSION, _bg_notify_cancel, _bg_notify_start, load_json
+from hearyou.common import CONFIG_PATH, DATA_HOME, NICK_RE, VERSION, _RESOURCE_DIR, _SCRIPT_DIR, _bg_notify_cancel, _bg_notify_start, ensure_file_dir, load_json
 from hearyou.design import BG, _apply_theme
 from hearyou.ui.actions import ComposeMixin
 from hearyou.ui.call_ui import CallUiMixin
@@ -24,6 +24,7 @@ from hearyou.ui.modals import ModalMixin
 from hearyou.ui.net_events import EventsMixin
 from hearyou.ui.screen_chat import ChatScreenMixin
 from hearyou.ui.screen_register import RegScreenMixin
+from hearyou.node import IMPORT_ERROR
 class HearyouApp(RegScreenMixin, ChatScreenMixin, DrawerMixin, ChatViewMixin,
                  ComposeMixin, ModalMixin, CallUiMixin, EventsMixin, App):
     def build(self):
@@ -50,6 +51,37 @@ class HearyouApp(RegScreenMixin, ChatScreenMixin, DrawerMixin, ChatViewMixin,
                 Window.minimum_height = dp(520)
             except Exception:
                 pass
+            # v3.5.55: ГАРАНТИЯ системной рамки (свернуть/развернуть/закрыть) —
+            # даже если сохранённый ~/.kivy/config.ini говорит borderless=1
+            # (Config.set в main.py перекрывает его до создания окна, это —
+            # страховка на живом окне)
+            try:
+                Window.borderless = False
+            except Exception:
+                pass
+            # v3.5.55: лого в заголовке окна И на панели задач. Иконка .exe —
+            # это только файл в проводнике; живое окно SDL2 берёт иконку из
+            # Window.set_icon (PNG). Без этого в таскбаре/заголовке стоял
+            # стандартный логотип Kivy.
+            try:
+                _ic = os.path.join(_RESOURCE_DIR, "android_icon.png")
+                if not os.path.isfile(_ic):
+                    _ic = os.path.join(_SCRIPT_DIR, "android_icon.png")
+                if os.path.isfile(_ic):
+                    Window.set_icon(_ic)
+                elif os.path.isfile(os.path.join(_RESOURCE_DIR, "icon.ico")):
+                    # PNG не вшили (старая сборка) — конвертируем .ico в PNG
+                    try:
+                        from PIL import Image as _PILImage
+                        _tmp = os.path.join(DATA_HOME, "hearyou_icon.png")
+                        _PILImage.open(
+                            os.path.join(_RESOURCE_DIR, "icon.ico")
+                        ).save(_tmp, "PNG")
+                        Window.set_icon(_tmp)
+                    except Exception:
+                        traceback.print_exc()
+            except Exception:
+                traceback.print_exc()
             # v3.5.2: перетаскивание файла из проводника прямо в чат
             try:
                 Window.bind(on_dropfile=self._on_dropfile)
@@ -131,6 +163,23 @@ class HearyouApp(RegScreenMixin, ChatScreenMixin, DrawerMixin, ChatViewMixin,
             # строится от пустого ника и пир не может расшифровать.
             self.backend.my_nick = nick
 
+        # v3.5.51: чаты восстанавливаются СРАЗУ при старте, а не только в
+        # on_registered (который ждёт готовности сети). Раньше после
+        # перезапуска боковая панель оставалась пустой до момента
+        # подключения — выглядело как «чаты пропали после перезахода».
+        try:
+            self.backend.restore_sessions()
+        except Exception:
+            traceback.print_exc()
+
+        # v3.5.52: на Android сразу определяемся с папкой файлов (Download/HearYou/files
+        # при доступном хранилище) — раньше FILE_DIR переключалась только при первой
+        # передаче, и до неё поиск/превью принятых файлов смотрели не туда.
+        try:
+            ensure_file_dir()
+        except Exception:
+            pass
+
         from kivy.uix.screenmanager import Screen, ScreenManager
         sm = ScreenManager()
         self.sm = sm
@@ -141,6 +190,15 @@ class HearyouApp(RegScreenMixin, ChatScreenMixin, DrawerMixin, ChatViewMixin,
         chat.add_widget(self.build_chat_screen())
         sm.add_widget(chat)
         sm.current = "chat" if self._auto_login else "reg"
+
+        # v3.5.52: отрисовать восстановленные чаты СРАЗУ — restore_sessions() выше
+        # наполняет backend.sessions, но refresh_chat_list() раньше вызывался только
+        # по сетевым событиям (on_registered и пр.), и до коннекта боковая панель
+        # оставалась пустой: «чаты пропадают после перезахода».
+        try:
+            self.refresh_chat_list()
+        except Exception:
+            traceback.print_exc()
 
         Clock.schedule_interval(self._drain, 0.05)
         Clock.schedule_interval(self._net_tick, 2.0)
@@ -195,15 +253,38 @@ class HearyouApp(RegScreenMixin, ChatScreenMixin, DrawerMixin, ChatViewMixin,
 
     # ------------------------- v3.5.0: трей + уведомления Windows
 
+    def _diag_line(self, text):
+        """v3.5.53: строка в hearyou_diag.txt (вместе с 'tray:'-строками из
+        _presence_loop это докажет, жив ли процесс, пока окно в трее)."""
+        try:
+            with open(os.path.join(DATA_HOME, "hearyou_diag.txt"), "a",
+                      encoding="utf-8") as _f:
+                _f.write(time.strftime("%H:%M:%S ") + text + "\n")
+        except Exception:
+            pass
+
     def _on_request_close(self, *args):
         """ПК: крестик окна сворачивает в трей (если включено), а не закрывает.
         Выход — через меню трея «Выход» или при выключенной опции."""
         if self._tray_quit or not self._tray_minimize \
                 or not _TRAY_OK or sys.platform != "win32":
             return False
+        # v3.5.53: прятать окно можно ТОЛЬКО если иконка трея реально жива.
+        # Раньше pystray.run_detached мог упасть в exe (_tray_icon оставался
+        # None), окно при этом пряталось — приложение «исчезало» целиком:
+        # ни окна, ни иконки, юзер убивал процесс => собеседники не могли
+        # доставить сообщения («закрыл в трей — не может отправить»). Теперь
+        # если иконки нет — окно не прячем (пусть остаётся на экране).
+        if getattr(self, "_tray_icon", None) is None:
+            self._tray_start()
+        if getattr(self, "_tray_icon", None) is None:
+            self._diag_line("tray: иконка трея не поднялась — окно НЕ прячем")
+            return False
         try:
             Window.hide()
             self._win_hidden = True
+            self._diag_line("tray: окно спрятано в трей (процесс продолжает "
+                            "работать, сеть активна)")
         except Exception:
             traceback.print_exc()
             return False
@@ -237,9 +318,16 @@ class HearyouApp(RegScreenMixin, ChatScreenMixin, DrawerMixin, ChatViewMixin,
         def _show():
             try:
                 Window.show()
+                # v3.5.53: известная беда SDL2 (kivy#2572) — после hide/show
+                # окно возвращается чёрным/пустым, пока canvas не перерисуют.
+                try:
+                    Window.canvas.ask_update()
+                except Exception:
+                    pass
                 self._win_hidden = False
                 self._notif_count = 0
                 self._tray_badge(0)
+                self._diag_line("tray: окно показано из трея")
             except Exception:
                 traceback.print_exc()
         # v3.5.7: Clock.mainthread в Kivy не существует — schedule_once
@@ -252,6 +340,11 @@ class HearyouApp(RegScreenMixin, ChatScreenMixin, DrawerMixin, ChatViewMixin,
         try:
             if getattr(self, "_win_hidden", False):
                 Window.show()
+                # v3.5.53: перерисовать canvas после hide/show (kivy#2572)
+                try:
+                    Window.canvas.ask_update()
+                except Exception:
+                    pass
                 self._win_hidden = False
                 self._notif_count = 0
                 self._tray_badge(0)
@@ -273,7 +366,9 @@ class HearyouApp(RegScreenMixin, ChatScreenMixin, DrawerMixin, ChatViewMixin,
         PIL'ом фирменный пузырь со звуковой волной (как в иконке exe)."""
         from PIL import Image as PILImage, ImageDraw
         try:
-            p = os.path.join(_SCRIPT_DIR, "hearyou_icon.ico")
+            p = os.path.join(_RESOURCE_DIR, "icon.ico")
+            if not os.path.isfile(p):
+                p = os.path.join(_SCRIPT_DIR, "hearyou_icon.ico")
             if os.path.isfile(p):
                 return PILImage.open(p).resize((64, 64))
         except Exception:
@@ -321,7 +416,18 @@ class HearyouApp(RegScreenMixin, ChatScreenMixin, DrawerMixin, ChatViewMixin,
             msg = ("Новых: %d — " % self._notif_count) + preview
             if len(msg) > 180:
                 msg = msg[:180]
-        self._tray_notify(title, msg)
+        # v3.5.53: на Android уведомление уходит в шторку (ник отправителя
+        # + превью сообщения/файла/ГС); там pystray-иконки нет и _tray_notify
+        # всегда молча пропускал. android_notify сам вернёт False на ПК —
+        # тогда работаем как раньше через тост трея.
+        _shown = False
+        try:
+            from hearyou.notify_android import android_notify
+            _shown = android_notify(title, msg)
+        except Exception:
+            traceback.print_exc()
+        if not _shown:
+            self._tray_notify(title, msg)
         self._win_flash()
         if self._notify_sound:
             self._msg_beep()
@@ -509,4 +615,4 @@ def main():
             pass
         try:
             input("[Нажми Enter чтобы закрыть] ")
-        except Exception:
+        except Exception:            pass

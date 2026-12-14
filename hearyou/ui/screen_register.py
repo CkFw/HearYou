@@ -9,6 +9,7 @@ from kivy.uix.anchorlayout import AnchorLayout
 from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.label import Label
 import json
+import time
 from hearyou.common import ACCENT_BTN, BAD, CONFIG_PATH, FG, MUTED, NICK_RE, OK, VERSION, WARN, esc, load_json, save_json
 from hearyou.design import CARD, GRAY_BTN, TXT, avatar_label, card_bg, divider, status_label, styled_button, styled_input
 from hearyou.mqtt import MQTT_PREFIX
@@ -150,6 +151,7 @@ class RegScreenMixin:
         if be.ready:
             self.on_registered()
         elif self.sm.current != "chat":
+            self._wait_t0 = time.time()
             Clock.schedule_interval(self._wait_node, 0.5)
 
     def _wait_node(self, dt):
@@ -157,6 +159,18 @@ class RegScreenMixin:
         if self.sm.current == "chat":
             return False
         if self.backend.ready and self.backend.my_nick:
+            self.on_registered()
+            return False
+        # v3.5.54: сеть может не подняться вовсе (librats недоступен на части
+        # Android, node.start() завис, нет интернета) — режим «только
+        # ретранслятор» при этом полностью рабочий. Ждём максимум 15 с,
+        # дальше входим в чат в любом случае: раньше пользователь навсегда
+        # зависал на экране регистрации и был обязан перезапустить приложение
+        # (перезапуск помогал, потому что sm.current="chat" ставится в build()
+        # без ожидания сети).
+        if time.time() - getattr(self, "_wait_t0", 0.0) > 15.0:
+            self.set_nick_status(
+                "Входим без P2P-узла — работает ретранслятор", "warn")
             self.on_registered()
             return False
         return True

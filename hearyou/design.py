@@ -36,7 +36,7 @@ import threading
 import time
 import traceback
 from hearyou.audio import is_phone, vm_dur_sec, vm_fallback_wave, vm_load_wave_ts, vm_sec_dur, vm_speed_label
-from hearyou.common import ACCENT, FG, FILE_DIR, FILE_IMG_EXT, FILE_PREFIX, IMG_THUMB_MAX, MUTED, VM_BAR_OFF, VM_BAR_ON, VM_PREFIX, _THUMB_PIL, _markup_unesc, clean_text, esc, file_disp_name, file_final_path, file_parse, link_markup
+from hearyou.common import ACCENT, FG, FILE_DIR, FILE_IMG_EXT, FILE_PREFIX, IMG_THUMB_MAX, MUTED, VM_BAR_OFF, VM_BAR_ON, VM_PREFIX, _RESOURCE_DIR, _SCRIPT_DIR, _THUMB_PIL, _markup_unesc, clean_text, ensure_file_dir, esc, file_disp_name, file_final_path, file_find_local, file_parse, link_markup
 BG = (0.0706, 0.0784, 0.0941, 1)      # #121418 фон окна
 SURFACE = (0.098, 0.1098, 0.1333, 1)  # #191C22 шапка, панель ввода, drawer
 CARD = (0.1216, 0.1373, 0.1686, 1)    # #1F232B карточки, строки списка чатов
@@ -48,8 +48,8 @@ ACCENT_HOVER = (0.5451, 0.4863, 0.9647, 1)  # #8B7CF6 нажатие на primar
 GREEN_BTN = (0.2902, 0.8706, 0.502, 1)     # #4ADE80 позвонить / ответить
 RED_BTN = (0.9725, 0.4431, 0.4431, 1)      # #F87171 завершить / удалить
 GRAY_BTN = (0.2275, 0.2549, 0.3137, 1)     # #3A4150 mute, второстепенные
-ROW = (1, 1, 1, 0.03)                 # #FFFFFF08 строка списка
-ROW_ACTIVE = (0.1373, 0.1608, 0.2902, 1)   # #23294A выбранный чат
+ROW = (0.1216, 0.1373, 0.1686, 1)      # #1F232B строка списка чатов (v3.5.39: была почти невидимой (1,1,1,0.03))
+ROW_ACTIVE = (0.1843, 0.2118, 0.3882, 1)   # #2F3663 выбранный чат (v3.5.40: был #23294A — темнее обычной строки, на телефоне выглядел «прозрачной» невидимой строкой)
 ONLINE_DOT = (0.2902, 0.8706, 0.502, 1)    # #4ADE80 точка «в сети»
 OFFLINE_DOT = (0.4196, 0.4471, 0.502, 1)   # #6B7280 точка «не в сети»
 TXT = (0.9059, 0.9176, 0.9373, 1)     # #E7EAEF основной текст
@@ -81,8 +81,8 @@ THEMES = {
         "GREEN_BTN": (0.2902, 0.8706, 0.502, 1),
         "RED_BTN": (0.9725, 0.4431, 0.4431, 1),
         "GRAY_BTN": (0.2275, 0.2549, 0.3137, 1),
-        "ROW": (1, 1, 1, 0.03),
-        "ROW_ACTIVE": (0.1373, 0.1608, 0.2902, 1),
+        "ROW": (0.1216, 0.1373, 0.1686, 1),
+        "ROW_ACTIVE": (0.1843, 0.2118, 0.3882, 1),
         "ONLINE_DOT": (0.2902, 0.8706, 0.502, 1),
         "OFFLINE_DOT": (0.4196, 0.4471, 0.502, 1),
         "TXT": (0.9059, 0.9176, 0.9373, 1),
@@ -112,7 +112,7 @@ THEMES = {
         "GREEN_BTN": (0.133, 0.773, 0.369, 1),
         "RED_BTN": (0.937, 0.267, 0.267, 1),
         "GRAY_BTN": (0.835, 0.855, 0.898, 1),
-        "ROW": (0, 0, 0, 0.035),
+        "ROW": (0.929, 0.937, 0.957, 1),
         "ROW_ACTIVE": (0.878, 0.871, 0.984, 1),
         "ONLINE_DOT": (0.118, 0.639, 0.298, 1),
         "OFFLINE_DOT": (0.604, 0.631, 0.686, 1),
@@ -441,16 +441,18 @@ _PNG_ICONS = {}
 
 
 def png_icon(name):
-    """v3.5.37: PNG-иконка, лежащая рядом с hearyou_single.py (в сборке
-    PyInstaller — рядом с exe, т.к. _SCRIPT_DIR уже учитывает frozen).
-    Возвращает CoreImage (держим ссылку, чтобы texture не собрал GC) или
-    None — тогда вызывающий рисует векторный fallback. Результат кэшируется:
-    файл с диска читается один раз."""
+    """v3.5.37: PNG-иконка. v3.5.39: в сборке PyInstaller читается из ресурсов,
+    вшитых в exe (sys._MEIPASS); файл рядом с exe имеет приоритет и позволяет
+    подменить иконку без пересборки. Возвращает CoreImage (держим ссылку, чтобы
+    texture не собрал GC) или None — тогда вызывающий рисует векторный
+    fallback. Результат кэшируется: файл с диска читается один раз."""
     if name in _PNG_ICONS:
         return _PNG_ICONS[name]
     img = None
     try:
         path = os.path.join(_SCRIPT_DIR, name)
+        if not os.path.isfile(path):
+            path = os.path.join(_RESOURCE_DIR, name)
         if os.path.isfile(path):
             img = CoreImage(path)
     except Exception:
@@ -784,7 +786,9 @@ def img_thumb_path(p):
         name = hashlib.sha256(("%s|%d|%d" % (p, st.st_size,
                                              int(st.st_mtime)))
                               .encode("utf-8")).hexdigest()[:24]
-        return os.path.join(FILE_DIR, ".thumbs", name + ".jpg")
+        # v3.5.49: ensure_file_dir() — FILE_DIR может переключиться на общее
+        # хранилище после старта, миниатюры должны лежать там же, где файлы.
+        return os.path.join(ensure_file_dir(), ".thumbs", name + ".jpg")
     except Exception:
         return None
 
@@ -930,6 +934,9 @@ class BubbleRow(BoxLayout):
         self._vm_ev = None
         # v3.5.25: сохраняемый прогресс ГС (пауза/возобновление) и счётчик времени
         self._vm_last_pos = 0.0
+        # v3.5.53: флаг «worker уже доложил pos>0» — защита тика визуала от
+        # самоотмены в первые ~100 мс после старта (см. _vm_update)
+        self._vm_seen_play = False
         self._vm_dur_lb = None
         self._vm_dur_txt = ""
         self._vm_dur_total = 0.0
@@ -1176,8 +1183,11 @@ class BubbleRow(BoxLayout):
             if mine:
                 txt, col, frac, act = sz, TXT_MUTED, None, False
             else:
-                p = file_final_path(self.file_ts, self.file_name)
-                if os.path.isfile(p):
+                # v3.5.52: ищем файл в ОБОИХ хранилищах (общее Download/HearYou/files и
+                # приватное) — раньше после перезапуска FILE_DIR ещё указывала в приватную
+                # папку и файл помечался «Не получен», хотя он лежал в Загрузках.
+                p = file_find_local(self.file_ts, self.file_name)
+                if p:
                     txt, col, frac, act = (sz, TXT_MUTED, None, False)
                 else:
                     txt, col, frac, act = ("Не получен", RED_BTN, None, False)
@@ -1289,8 +1299,9 @@ class BubbleRow(BoxLayout):
             name = self.file_name or ""
             if os.path.splitext(name)[1].lower() not in FILE_IMG_EXT:
                 return
-            p = file_final_path(self.file_ts, name)
-            if not os.path.isfile(p):
+            # v3.5.52: превью тоже ищем в обоих хранилищах
+            p = file_find_local(self.file_ts, name)
+            if not p:
                 return
             # v3.5.27: мини-фото больше НЕ вставляем в бейдж расширения
             # (40dp) — там остаётся только текст «JPG»; фото показывает
@@ -1595,6 +1606,7 @@ class BubbleRow(BoxLayout):
             playing = False
         if playing:
             self._vm_last_pos = pos
+            self._vm_seen_play = True   # v3.5.53: увидели первый pos>0 у worker'а
         elif other:
             self._vm_last_pos = 0.0
         use = pos if playing else self._vm_last_pos
@@ -1613,5 +1625,17 @@ class BubbleRow(BoxLayout):
         for i, col in enumerate(self._vm_bars):
             col.rgba = VM_BAR_ON if i < k else VM_BAR_OFF
         if not playing and self._vm_ev is not None:
-            self._vm_ev.cancel()
-            self._vm_ev = None
+            # v3.5.53: тик больше не убивает сам себя сразу после старта.
+            # Раньше: worker обновляет st["pos"] только ПОСЛЕ первого
+            # блокирующего write (~100 мс ПК / буфер AudioTrack на Android),
+            # а первый же синхронный _vm_update() из _vm_toggle видел
+            # pos==0.0 -> playing=False -> cancel -> интервал умирал до
+            # первого тика, и визуал ГС никогда не двигался (звук при этом
+            # играл). Теперь отменяем тик только когда наше ГС точно
+            # закончилось/остановлено (уже видели pos>0), играет другое ГС
+            # или плеера нет вовсе; пока worker ещё не доложил pos>0 —
+            # тик живёт и ждёт.
+            if other or pl is None or self._vm_seen_play:
+                self._vm_ev.cancel()
+                self._vm_ev = None
+            self._vm_seen_play = False
