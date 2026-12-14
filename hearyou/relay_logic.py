@@ -680,8 +680,29 @@ class RelayMixin:
         # v3.3.0: при ре-рукопожатии у ника своё эфемерное priv (_kx_priv_n)
         priv = self._kx_priv_n.get(nick, self._kx_priv)
         shared = pow(peer_pub, priv, _KX_P)
-        self._kx_keys[nick] = session_key(shared, self.my_nick, nick,
-                                          self.chat_secret)
+        k = session_key(shared, self.my_nick, nick, self.chat_secret)
+        # v3.5.54: ключ сессии сменился (новое рукопожатие: перезаход, rekey,
+        # переустановка APK) — обнуляем replay-счётчики этого ника на ОБОИХ
+        # сторонах симметрично: оба вычисляют один и тот же новый ключ в
+        # одном и том же шаге handshake, значит оба видят смену. Раньше
+        # tx/rx-окна жили отдельно от ключей: после перезахода одной стороны
+        # сохранённые счётчики расходились, и ВСЕ пакеты в обе стороны
+        # отбрасывались как replay (MAC сходился, а n <= rx-окна) —
+        # «переписка не идёт, пока оба не перезапустятся». Теперь каждая
+        # новая сессия начинает окна с нуля; защита от replay не слабеет —
+        # пакеты старого ключа всё равно отбрасываются по MAC.
+        prev_k = self._kx_keyid.get(nick)
+        self._kx_keyid[nick] = k
+        if prev_k != k:
+            self._tx_seq[nick] = 0
+            self._rx_seq[nick] = 0
+            self._tx_seq_p[nick] = 0
+            self._rx_seq["p:" + nick] = 0
+            self._seq_dirty.add((nick, "m", "t"))
+            self._seq_dirty.add((nick, "m", "r"))
+            self._seq_dirty.add((nick, "p", "t"))
+            self._seq_dirty.add((nick, "p", "r"))
+        self._kx_keys[nick] = k
         self._kx_time[nick] = time.time()
         if prev != peer_pub:
             self._kx_sent.discard(nick)

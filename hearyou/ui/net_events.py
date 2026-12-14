@@ -43,6 +43,15 @@ class EventsMixin:
         # режим "только ретранслятор" полностью рабочий
         self.set_conn("Прямой P2P недоступен — работаем через ретранслятор",
                       "warn")
+        # v3.5.54: если пользователь уже зарегистрировал ник, но всё ещё стоит
+        # на экране регистрации (сеть не поднялась) — входим в чат:
+        # ждать там нечего, ретранслятор полностью рабочий. Без этого
+        # пользователь зависал на регистрации до полного перезапуска.
+        try:
+            if self.sm.current != "chat" and self.backend.my_nick:
+                self.on_registered()
+        except Exception:
+            traceback.print_exc()
 
     def on_registered(self):
         self.sm.current = "chat"
