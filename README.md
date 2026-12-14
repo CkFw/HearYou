@@ -59,7 +59,7 @@ HEARYOU общается **напрямую между устройствами*
 ### ПК (Windows / Linux)
 
 ```bash```
-git clone https://github.com/ClarkFw/HearYou.git
+git clone https://github.com/CkFw/HearYou.git
 cd HearYou
 pip install kivy
 python main.py
