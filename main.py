@@ -72,7 +72,29 @@ def _show_fatal(exc):
         pass
 
 
+def _kivy_window_config():
+    # v3.5.55: на ПК — ОБЫЧНОЕ окно с системной рамкой (свернуть/развернуть/
+    # закрыть). Раньше сохранённый ~/.kivy/config.ini мог держать
+    # fullscreen=1/borderless (от прошлых запусков/других программ) — и окно
+    # HEARYOU открывалось без рамки. Config.set ДО создания окна перекрывает
+    # сохранённый конфиг на этот запуск. На Android не трогаем (там свой
+    # полноэкранный режим и эти ключи ни к чему).
+    try:
+        import jnius  # noqa: F401
+        return  # Android — не трогаем
+    except Exception:
+        pass
+    try:
+        from kivy.config import Config
+        Config.set("graphics", "fullscreen", "0")
+        Config.set("graphics", "borderless", "0")
+        Config.set("graphics", "resizable", "1")
+    except Exception:
+        pass
+
+
 if __name__ == "__main__":
+    _kivy_window_config()
     try:
         from hearyou.ui.app import main
     except Exception as exc:

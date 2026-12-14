@@ -51,6 +51,37 @@ class HearyouApp(RegScreenMixin, ChatScreenMixin, DrawerMixin, ChatViewMixin,
                 Window.minimum_height = dp(520)
             except Exception:
                 pass
+            # v3.5.55: ГАРАНТИЯ системной рамки (свернуть/развернуть/закрыть) —
+            # даже если сохранённый ~/.kivy/config.ini говорит borderless=1
+            # (Config.set в main.py перекрывает его до создания окна, это —
+            # страховка на живом окне)
+            try:
+                Window.borderless = False
+            except Exception:
+                pass
+            # v3.5.55: лого в заголовке окна И на панели задач. Иконка .exe —
+            # это только файл в проводнике; живое окно SDL2 берёт иконку из
+            # Window.set_icon (PNG). Без этого в таскбаре/заголовке стоял
+            # стандартный логотип Kivy.
+            try:
+                _ic = os.path.join(_RESOURCE_DIR, "android_icon.png")
+                if not os.path.isfile(_ic):
+                    _ic = os.path.join(_SCRIPT_DIR, "android_icon.png")
+                if os.path.isfile(_ic):
+                    Window.set_icon(_ic)
+                elif os.path.isfile(os.path.join(_RESOURCE_DIR, "icon.ico")):
+                    # PNG не вшили (старая сборка) — конвертируем .ico в PNG
+                    try:
+                        from PIL import Image as _PILImage
+                        _tmp = os.path.join(DATA_HOME, "hearyou_icon.png")
+                        _PILImage.open(
+                            os.path.join(_RESOURCE_DIR, "icon.ico")
+                        ).save(_tmp, "PNG")
+                        Window.set_icon(_tmp)
+                    except Exception:
+                        traceback.print_exc()
+            except Exception:
+                traceback.print_exc()
             # v3.5.2: перетаскивание файла из проводника прямо в чат
             try:
                 Window.bind(on_dropfile=self._on_dropfile)
