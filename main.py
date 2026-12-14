@@ -25,6 +25,9 @@ def _android_request_permissions():
             # v3.5.48: нужен для копии файла в Download/HearYou на Android < 10
             # (MediaStore.Downloads там нет). На Android 10+ система его игнорирует.
             Permission.WRITE_EXTERNAL_STORAGE,
+            # v3.5.53: Android 13+ — без этого разрешения уведомления в шторке
+            # не показываются вовсе (молча отбрасываются системой)
+            Permission.POST_NOTIFICATIONS,
         ])
     except Exception:
         pass

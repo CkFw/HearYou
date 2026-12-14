@@ -587,9 +587,13 @@ class ComposeMixin:
         if not data:
             self.set_conn("Файл ГС не найден на этом устройстве", "warn")
             return False
-        st = {"stop": False, "data": data, "err": "", "pos": 0.0, "thr": None,
+        # v3.5.53: сразу сеем st["pos"] = pos0 — иначе worker обновит pos
+        # только после первого блокирующего write (~100 мс), а тик визуала
+        # в этот промежуток видит pos==0.0 (см. _vm_update в design.py)
+        _p0 = max(0.0, min(1.0, float(pos or 0.0)))
+        st = {"stop": False, "data": data, "err": "", "pos": _p0, "thr": None,
               "speed": max(1.0, min(2.0, float(speed or 1.0))),
-              "pos0": max(0.0, min(1.0, float(pos or 0.0))), "seek": None}
+              "pos0": _p0, "seek": None}
 
         # v3.1.7: ошибки воспроизведения больше не молчат — показываем статус
         def _run():

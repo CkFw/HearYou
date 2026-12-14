@@ -222,15 +222,38 @@ class HearyouApp(RegScreenMixin, ChatScreenMixin, DrawerMixin, ChatViewMixin,
 
     # ------------------------- v3.5.0: трей + уведомления Windows
 
+    def _diag_line(self, text):
+        """v3.5.53: строка в hearyou_diag.txt (вместе с 'tray:'-строками из
+        _presence_loop это докажет, жив ли процесс, пока окно в трее)."""
+        try:
+            with open(os.path.join(DATA_HOME, "hearyou_diag.txt"), "a",
+                      encoding="utf-8") as _f:
+                _f.write(time.strftime("%H:%M:%S ") + text + "\n")
+        except Exception:
+            pass
+
     def _on_request_close(self, *args):
         """ПК: крестик окна сворачивает в трей (если включено), а не закрывает.
         Выход — через меню трея «Выход» или при выключенной опции."""
         if self._tray_quit or not self._tray_minimize \
                 or not _TRAY_OK or sys.platform != "win32":
             return False
+        # v3.5.53: прятать окно можно ТОЛЬКО если иконка трея реально жива.
+        # Раньше pystray.run_detached мог упасть в exe (_tray_icon оставался
+        # None), окно при этом пряталось — приложение «исчезало» целиком:
+        # ни окна, ни иконки, юзер убивал процесс => собеседники не могли
+        # доставить сообщения («закрыл в трей — не может отправить»). Теперь
+        # если иконки нет — окно не прячем (пусть остаётся на экране).
+        if getattr(self, "_tray_icon", None) is None:
+            self._tray_start()
+        if getattr(self, "_tray_icon", None) is None:
+            self._diag_line("tray: иконка трея не поднялась — окно НЕ прячем")
+            return False
         try:
             Window.hide()
             self._win_hidden = True
+            self._diag_line("tray: окно спрятано в трей (процесс продолжает "
+                            "работать, сеть активна)")
         except Exception:
             traceback.print_exc()
             return False
@@ -264,9 +287,16 @@ class HearyouApp(RegScreenMixin, ChatScreenMixin, DrawerMixin, ChatViewMixin,
         def _show():
             try:
                 Window.show()
+                # v3.5.53: известная беда SDL2 (kivy#2572) — после hide/show
+                # окно возвращается чёрным/пустым, пока canvas не перерисуют.
+                try:
+                    Window.canvas.ask_update()
+                except Exception:
+                    pass
                 self._win_hidden = False
                 self._notif_count = 0
                 self._tray_badge(0)
+                self._diag_line("tray: окно показано из трея")
             except Exception:
                 traceback.print_exc()
         # v3.5.7: Clock.mainthread в Kivy не существует — schedule_once
@@ -279,6 +309,11 @@ class HearyouApp(RegScreenMixin, ChatScreenMixin, DrawerMixin, ChatViewMixin,
         try:
             if getattr(self, "_win_hidden", False):
                 Window.show()
+                # v3.5.53: перерисовать canvas после hide/show (kivy#2572)
+                try:
+                    Window.canvas.ask_update()
+                except Exception:
+                    pass
                 self._win_hidden = False
                 self._notif_count = 0
                 self._tray_badge(0)
@@ -350,7 +385,18 @@ class HearyouApp(RegScreenMixin, ChatScreenMixin, DrawerMixin, ChatViewMixin,
             msg = ("Новых: %d — " % self._notif_count) + preview
             if len(msg) > 180:
                 msg = msg[:180]
-        self._tray_notify(title, msg)
+        # v3.5.53: на Android уведомление уходит в шторку (ник отправителя
+        # + превью сообщения/файла/ГС); там pystray-иконки нет и _tray_notify
+        # всегда молча пропускал. android_notify сам вернёт False на ПК —
+        # тогда работаем как раньше через тост трея.
+        _shown = False
+        try:
+            from hearyou.notify_android import android_notify
+            _shown = android_notify(title, msg)
+        except Exception:
+            traceback.print_exc()
+        if not _shown:
+            self._tray_notify(title, msg)
         self._win_flash()
         if self._notify_sound:
             self._msg_beep()
