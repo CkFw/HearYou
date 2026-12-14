@@ -9,7 +9,7 @@ import os
 import time
 import traceback
 from hearyou.audio import is_phone
-from hearyou.common import FG, OK, esc, human_size
+from hearyou.common import DATA_HOME, FG, OK, esc, human_size
 from hearyou.design import GREEN_BTN, RED_BTN, TXT, status_label
 class EventsMixin:
     def on_node_ready(self):
@@ -43,6 +43,15 @@ class EventsMixin:
         # режим "только ретранслятор" полностью рабочий
         self.set_conn("Прямой P2P недоступен — работаем через ретранслятор",
                       "warn")
+        # v3.5.54: если пользователь уже зарегистрировал ник, но всё ещё стоит
+        # на экране регистрации (сеть не поднялась) — входим в чат:
+        # ждать там нечего, ретранслятор полностью рабочий. Без этого
+        # пользователь зависал на регистрации до полного перезапуска.
+        try:
+            if self.sm.current != "chat" and self.backend.my_nick:
+                self.on_registered()
+        except Exception:
+            traceback.print_exc()
 
     def on_registered(self):
         self.sm.current = "chat"
@@ -56,7 +65,13 @@ class EventsMixin:
         # v3.5.15: замеры старта пишутся в hearyou_diag.txt (строки "boot:"),
         # чтобы по факту видеть, что тормозит, если проблемы останутся.
         _t0 = time.time()
-        self.backend.restore_sessions()
+        # v3.5.51: restore не должен ронять on_registered (drain глотает
+        # исключение — сайдбар оставался бы пустым молча). Чаты обычно уже
+        # восстановлены при старте (см. app.build) — здесь только довосстановление.
+        try:
+            self.backend.restore_sessions()
+        except Exception:
+            traceback.print_exc()
         _t1 = time.time()
         # v3.5.16: на старте пересобираем синхронно — иначе строка boot: list=
         # замеряла бы только планирование, а не реальную работу
@@ -228,10 +243,10 @@ class EventsMixin:
             # v3.1.7: пир, которого явно искали («+ Новый чат»), открываем сразу
             if self.active_key != key:
                 self.switch_chat(key)
-        elif is_phone() and self.active_key is None:
-            # v3.1.7: телефон — пир подключился сам, ни один чат не открыт:
-            # показываем переписку, а не только список чатов
-            self.switch_chat(key)
+        # v3.5.39: чат пира, который подключился сам, больше НЕ открывается
+        # автоматически — он просто появляется в списке чатов с бейджем.
+        # Автозагрузка переписки мешала: пользователь читал другой чат, а экран
+        # сам перескакивал на подключившегося пира.
 
     def on_peer_offline(self, key):
         self.refresh_chat_list()

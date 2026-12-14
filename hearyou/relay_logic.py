@@ -8,7 +8,7 @@ import os
 import threading
 import time
 import traceback
-from hearyou.common import ADDR_RE, CONFIG_PATH, DEDUPE_SEC, OUTBOX_PATH, PEERS_PATH, PRESENCE_TTL, RATE_LIMITS, REKEY_SEC, SECRET_PATH, load_json, load_store, packet_mac, prune_seen, read_enc_file, replay_ok, save_json, save_store, stream_xor, write_enc_file
+from hearyou.common import ADDR_RE, CONFIG_PATH, DATA_HOME, DEDUPE_SEC, OUTBOX_PATH, PEERS_PATH, PRESENCE_TTL, RATE_LIMITS, REKEY_SEC, SECRET_PATH, load_json, load_store, packet_mac, prune_seen, read_enc_file, replay_ok, save_json, save_store, stream_xor, write_enc_file
 from hearyou.crypto import _KX_P, auth_proof, kx_pack, kx_pub, room_id, room_key, session_key
 from hearyou.history import hist_flush, hist_mark_dirty
 from hearyou.mqtt import MQTT_PREFIX, MiniMqtt
@@ -64,6 +64,23 @@ class RelayMixin:
                 self._mqtt_publish_presence()
             except Exception:
                 traceback.print_exc()
+            try:
+                # v3.5.53: пока окно спрятано в трей — не чаще раза в 10 минут
+                # подтверждаем в hearyou_diag.txt, что процесс жив и presence
+                # (значит и приём сообщений) продолжает работать. Если юзер
+                # снова пожалуется «закрыл в трей — мне не могут отправить»,
+                # отсутствие строк «tray: alive» покажет, что процесс умер.
+                if getattr(self.app, "_win_hidden", False):
+                    _tn = time.time()
+                    if _tn - getattr(self, "_tray_diag_t", 0.0) >= 600.0:
+                        self._tray_diag_t = _tn
+                        with open(os.path.join(DATA_HOME,
+                                               "hearyou_diag.txt"), "a",
+                                  encoding="utf-8") as _f:
+                            _f.write(time.strftime("%H:%M:%S ")
+                                     + "tray: alive (сеть работает)\n")
+            except Exception:
+                pass
             try:
                 # v3.4.7: пиры через реле, молчащие дольше PRESENCE_TTL, — офлайн.
                 # Раньше статус «в сети» висел вечно (пир вышел — а у тебя онлайн).
@@ -255,6 +272,11 @@ class RelayMixin:
                           "Ник «" + nick + "» уже занят", "bad")
             return
         if pid and pid == self.own_id():
+            return
+        # v3.5.42: брокер возвращает нашу же публикацию в who/<мой ник> (мы
+        # подписаны на собственную тему) — с пустым pid гвард выше не срабатывает
+        # и создавался чат с самим собой. Сравниваю и по нику.
+        if nick == str(self.my_nick or "").strip().lower():
             return
         # интересен ли нам этот пир?
         want = bool(self.hunt and self.hunt.get("nick") == nick)
@@ -658,8 +680,29 @@ class RelayMixin:
         # v3.3.0: при ре-рукопожатии у ника своё эфемерное priv (_kx_priv_n)
         priv = self._kx_priv_n.get(nick, self._kx_priv)
         shared = pow(peer_pub, priv, _KX_P)
-        self._kx_keys[nick] = session_key(shared, self.my_nick, nick,
-                                          self.chat_secret)
+        k = session_key(shared, self.my_nick, nick, self.chat_secret)
+        # v3.5.54: ключ сессии сменился (новое рукопожатие: перезаход, rekey,
+        # переустановка APK) — обнуляем replay-счётчики этого ника на ОБОИХ
+        # сторонах симметрично: оба вычисляют один и тот же новый ключ в
+        # одном и том же шаге handshake, значит оба видят смену. Раньше
+        # tx/rx-окна жили отдельно от ключей: после перезахода одной стороны
+        # сохранённые счётчики расходились, и ВСЕ пакеты в обе стороны
+        # отбрасывались как replay (MAC сходился, а n <= rx-окна) —
+        # «переписка не идёт, пока оба не перезапустятся». Теперь каждая
+        # новая сессия начинает окна с нуля; защита от replay не слабеет —
+        # пакеты старого ключа всё равно отбрасываются по MAC.
+        prev_k = self._kx_keyid.get(nick)
+        self._kx_keyid[nick] = k
+        if prev_k != k:
+            self._tx_seq[nick] = 0
+            self._rx_seq[nick] = 0
+            self._tx_seq_p[nick] = 0
+            self._rx_seq["p:" + nick] = 0
+            self._seq_dirty.add((nick, "m", "t"))
+            self._seq_dirty.add((nick, "m", "r"))
+            self._seq_dirty.add((nick, "p", "t"))
+            self._seq_dirty.add((nick, "p", "r"))
+        self._kx_keys[nick] = k
         self._kx_time[nick] = time.time()
         if prev != peer_pub:
             self._kx_sent.discard(nick)
@@ -729,10 +772,23 @@ class RelayMixin:
             # общем сокете давал send_ms_max 91.6 мс). Нет голосовой линии
             # или она ещё коннектится — прежний путь через основную.
             _conn = self.mqtt
-            if channel == "voice":
+            # v3.5.45: видео тоже уходит через ОТДЕЛЬНОЕ соединение. Кадры камеры (qos=0,
+            # до десятков КБ) в общем потоке с файлами/сообщениями забивали сокет —
+            # брокер рвал линию через ~3 с («вебка 3 секунды при 2 fps и зависла»),
+            # а передача файлов во время звонка шла с дырами. Голосовая линия слушает
+            # те же room-темы (_mqtt_ensure_room), двойная доставка гасится _relay_once.
+            if channel in ("voice", "video"):
                 _v = getattr(self, "mqtt_voice", None)
                 if _v is not None and _v.connected:
                     _conn = _v
+                elif channel == "video":
+                    # v3.5.47: кадры видео НЕ фолбэкают на основную линию, пока
+                    # голосовая переподключается. Фолбэк снова забивал основной
+                    # сокет видеопачками — брокер рвал ОСНОВНУЮ линию, замирало
+                    # всё (и вебка «поработала 3 с и зависла», и файлы с дырами).
+                    # Кадры честно выбрасываются на 1-2 с реконнекта голосовой
+                    # линии (pump переподключается за ~1 с), а голос/тексты живут.
+                    raise RuntimeError("голосовая линия не готова")
             _conn.publish(
                 MQTT_PREFIX + "/room/" + room_id(self.my_nick, nick),
                 json.dumps(env).encode("utf-8"), qos=qos)

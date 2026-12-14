@@ -24,7 +24,7 @@ import traceback
 import zlib
 from hearyou.compat import _OPUS_OK, opuslib
 from hearyou.audio import AGC, AudioError, CHUNK, DTX_PERIOD, FRAME, HighPassFilter, RATE, VAD_HOLD, VAD_RMS, VID_FPS_MQTT, VID_FPS_P2P, VID_H, VID_Q, VID_Q_MQTT, VID_W, _OPUS_BITRATE, _OPUS_BITRATE_LOW, _down2, _opus_fec_on, _opus_pack, _opus_unpack, _rms_int16, _up2, _ver_ge, get_audio, soft_clip, voice_rx_plan
-from hearyou.common import CONFIG_PATH, VERSION, load_json
+from hearyou.common import CONFIG_PATH, DATA_HOME, VERSION, load_json
 from hearyou.webrtc import MQTT_VID_BPS, MQTT_VID_BURST, SCREEN_FPS, SCREEN_FPS_MQTT, SCREEN_JPEG_Q, SCREEN_JPEG_Q_MQTT, SCREEN_MAX_W, SCREEN_MAX_W_MQTT, _WebRTCSession, _android_scr_release, _android_screen_grab, _android_screen_request, _screen_grab, _screen_jpeg, _screen_track_cls, _wrtc_available
 RING_TIMEOUT = 45.0     # сколько секунд ждём ответа на гудок
 LOST_TIMEOUT = 15.0     # тишина от пира в активном звонке => связь потеряна
@@ -928,6 +928,15 @@ class CallMixin:
                 except Exception:
                     img = None
                 if img is None:
+                    # v3.5.42: молча продолжать нельзя — у получателя «демка не
+                    # показывается», а у отправителя даже статуса нет. На ПК это
+                    # почти всегда отсутствие Pillow (ImageGrab недоступен).
+                    d = call.setdefault("diag", {})
+                    d["scr_grab_none"] = d.get("scr_grab_none", 0) + 1
+                    if d["scr_grab_none"] == 10:
+                        self.post(self.app.on_call_status,
+                                  "Экран: кадры не захватываются "
+                                  "(на ПК нужен пакет Pillow)", "warn")
                     continue
                 jpeg = _screen_jpeg(img, max_w=max_w, quality=q)
                 if not jpeg:
@@ -1118,6 +1127,10 @@ class CallMixin:
                 pass
             cam_id = 0
             front = False
+            # v3.5.46: orientation выбранной камеры — на его основе считаем поворот.
+            # Жёсткий ROTATE_270 давал «верх тормашкой» на устройствах, где у
+            # фронталки orientation = 270 (требуется ROTATE_90).
+            orient = 90
             try:
                 n = Camera.getNumberOfCameras()
                 for i in range(n):
@@ -1126,49 +1139,124 @@ class CallMixin:
                     if info.facing == CameraInfo.CAMERA_FACING_FRONT:
                         cam_id = i
                         front = True
+                        try:
+                            orient = int(info.orientation)
+                        except Exception:
+                            pass
                         break
             except Exception:
                 pass
-            cam = Camera.open(cam_id)
-            pr = cam.getParameters()
             best = None
             try:
-                for s in pr.getSupportedPreviewSizes():
-                    w, h = s.width, s.height
-                    if best is None or abs(w * h - VID_W * VID_H) < \
-                            abs(best[0] * best[1] - VID_W * VID_H):
-                        best = (w, h)
+                pc = Camera.open(cam_id)
+                try:
+                    for s in pc.getParameters().getSupportedPreviewSizes():
+                        w, h = s.width, s.height
+                        if best is None or abs(w * h - VID_W * VID_H) < \
+                                abs(best[0] * best[1] - VID_W * VID_H):
+                            best = (w, h)
+                finally:
+                    pc.release()
             except Exception:
                 pass
-            if best:
-                pr.setPreviewSize(best[0], best[1])
-            try:
-                pr.setPreviewFormat(ImageFormat.NV21)
-            except Exception:
-                pass
-            cam.setParameters(pr)
-            try:
-                cam.setPreviewTexture(SurfaceTexture(0))
-            except Exception:
-                pass
-            cb = _PrevCb()
-            cam.setPreviewCallbackWithBuffer(cb)
             buf_sz = (best[0] * best[1] * 3 // 2) if best \
                 else (VID_W * VID_H * 3 // 2)
-            cam.addCallbackBuffer(bytearray(buf_sz))
-            cam.startPreview()
+            cb = _PrevCb()
+
+            # v3.5.48: SurfaceTexture создаём ОДИН раз и держим ссылку до конца
+            # захвата. Раньше он создавался inline внутри setPreviewTexture —
+            # pyjnius-обёртку прибирал GC, java-объект финализировался, BufferQueue
+            # «abandoned» — и камера замолкала через 1-3 с (классический баг
+            # «keep a reference to your SurfaceTexture» по гайдам).
+            stex = None
+            try:
+                stex = SurfaceTexture(0)
+            except Exception:
+                stex = None
+
+            # v3.5.44: открытие/настройка камеры вынесена в функцию — её же использует
+            # сторожевой таймер при зависании превью (повторное открытие).
+            def _open_cam():
+                c = Camera.open(cam_id)
+                pr = c.getParameters()
+                if best:
+                    pr.setPreviewSize(best[0], best[1])
+                try:
+                    pr.setPreviewFormat(ImageFormat.NV21)
+                except Exception:
+                    pass
+                c.setParameters(pr)
+                try:
+                    if stex is not None:
+                        c.setPreviewTexture(stex)
+                except Exception:
+                    pass
+                c.setPreviewCallbackWithBuffer(cb)
+                # v3.5.44: НЕСКОЛЬКО буферов в пуле камеры. С одним буфером прошивка
+                # на части телефонов после первых кадров перестаёт вызывать callback
+                # (буфер всё время «занят») — отсюда зависание через ~3 секунды.
+                for _ in range(3):
+                    c.addCallbackBuffer(bytearray(buf_sz))
+                c.startPreview()
+                return c
+
+            cam = _open_cam()
             mqtt = str(call.get("key", "")).startswith("mqtt:")
             interval = 1.0 / (VID_FPS_MQTT if mqtt else VID_FPS_P2P)
             q = VID_Q_MQTT if mqtt else VID_Q
             seq = 0
             t0 = 0.0
+            # v3.5.44: сторожевой таймер — если кадры прекратились дольше чем на 4 с,
+            # перезапускаем превью (а при повторном сбое — переоткрываем камеру).
+            last_frame = time.time()
+            restarts = 0
             while (call is self.call and not call.get("stop")
                    and not call.get("cam_stop")):
                 if time.time() - t0 < interval or not cb.frames \
                         or call.get("scr_on"):
+                    if cb.frames:
+                        last_frame = time.time()
+                    elif time.time() - last_frame > 4.0:
+                        last_frame = time.time()
+                        restarts += 1
+                        okr = False
+                        try:
+                            cam.stopPreview()
+                        except Exception:
+                            pass
+                        try:
+                            cam.setPreviewCallbackWithBuffer(cb)
+                            for _ in range(3):
+                                cam.addCallbackBuffer(bytearray(buf_sz))
+                            cam.startPreview()
+                            okr = True
+                        except Exception:
+                            okr = False
+                        if not okr:
+                            # мягкий перезапуск не помог — переоткрываем камеру целиком
+                            try:
+                                cam.release()
+                            except Exception:
+                                pass
+                            for _try in range(3):
+                                try:
+                                    cam = _open_cam()
+                                    okr = True
+                                    break
+                                except Exception:
+                                    time.sleep(0.5)
+                            if not okr:
+                                self.post(self.app.on_call_status,
+                                          "Камера Android перестала отвечать", "bad")
+                                break
+                        if restarts <= 2:
+                            self.post(self.app.on_call_status,
+                                      "Камера подвисла — перезапущена автоматически",
+                                      "ok")
                     time.sleep(0.01)
                     continue
                 t0 = time.time()
+                last_frame = time.time()
                 data = cb.frames.popleft()
                 try:
                     cam.addCallbackBuffer(data)
@@ -1187,7 +1275,15 @@ class CallMixin:
                     if PILImage is not None:
                         try:
                             im = PILImage.open(io.BytesIO(jpeg))
-                            im = im.transpose(PILImage.ROTATE_270)
+                            # v3.5.46: поворот по orientation камеры (90->270 CW,
+                            # 180->180, 270->90 CW), а не жёсткий ROTATE_270.
+                            _ro = orient % 360
+                            if _ro == 180:
+                                im = im.transpose(PILImage.ROTATE_180)
+                            elif _ro == 270:
+                                im = im.transpose(PILImage.ROTATE_90)
+                            elif _ro != 0:
+                                im = im.transpose(PILImage.ROTATE_270)
                             if front:
                                 im = im.transpose(PILImage.FLIP_LEFT_RIGHT)
                             ob = io.BytesIO()

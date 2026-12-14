@@ -16,7 +16,7 @@ import struct
 import sys
 import threading
 import time
-VERSION = "3.5.38"
+VERSION = "3.5.55"
 
 PROTO = "hearyou/v1"
 NICK_RE = re.compile(r"^[a-z0-9_-]{3,20}$")
@@ -52,11 +52,15 @@ ADDR_RE = re.compile(r"^([A-Za-z0-9._-]+):(\d{1,5})$")
 # каталог распаковки — данные должны лежать рядом с самим exe
 if getattr(sys, "frozen", False):
     _SCRIPT_DIR = os.path.dirname(os.path.abspath(sys.executable))
+    # v3.5.39: read-only ресурсы (call.png, icon.ico), вшитые в exe через --add-data,
+    # лежат во временном каталоге распаковки; данные по-прежнему рядом с exe
+    _RESOURCE_DIR = getattr(sys, "_MEIPASS", _SCRIPT_DIR)
 else:
     # пакетная сборка: данные лежат рядом с точкой входа (main.py / Pydroid)
     _entry = sys.argv[0] if (sys.argv and sys.argv[0]) else __file__
     _SCRIPT_DIR = os.path.dirname(os.path.abspath(_entry)) or \
         os.path.dirname(os.path.abspath(__file__))
+    _RESOURCE_DIR = _SCRIPT_DIR
 _LEGACY_HOME = os.path.expanduser("~")
 
 
@@ -114,6 +118,62 @@ OUTBOX_PATH = os.path.join(DATA_HOME, "hearyou_outbox.bin")
 # v3.2.4: передача файлов
 FILE_PREFIX = "[Ф] "            # маркер файла в истории (как ГС)
 FILE_DIR = os.path.join(DATA_HOME, "hearyou_files")
+
+# v3.5.49: на Android по умолчанию принимаем файлы в ОБЩЕЕ хранилище
+# (Download/HearYou/files), как это было в Pydroid-монолите: там DATA_HOME был
+# рядом со скриптом на общей памяти и ЛЮБОЙ файловый менеджер/просмотрщик открывал
+# принятые файлы. Приватная папка /data/data/... другим приложениям недоступна —
+# отсюда «файлы битые». Разрешение WRITE_EXTERNAL_STORAGE запрашивается в main.py;
+# если его нет/память недоступна — молча остаёмся в приватной папке.
+_FILE_DIR_PUB = "/storage/emulated/0/Download/HearYou/files"
+
+# v3.5.52: приватная папка, зафиксированная на момент импорта. FILE_DIR — глобальная
+# ПЕРЕМЕННАЯ (ensure_file_dir() переключает её на общее хранилище), поэтому после
+# перезапуска, ДО первой передачи в этой сессии, file_final_path() смотрел в приватную
+# папку, а файлы лежат в Download/HearYou/files — отсюда «Не получен» в истории.
+_FILE_DIR_PRIV = os.path.join(DATA_HOME, "hearyou_files")
+
+
+def file_find_local(ts, name):
+    """v3.5.52: найти ПРИНЯТЫЙ файл на диске независимо от того, куда указывает
+    текущая FILE_DIR (общая/приватная папка). Отрисовка истории, превью и открытие
+    файлов после перезапуска обязаны искать в обоих местах. Возвращает путь или "."""
+    name = str(name or "")
+    if not name:
+        return ""
+    fname = "%d_%s" % (file_fid(ts), name)
+    for d in (FILE_DIR, _FILE_DIR_PRIV, _FILE_DIR_PUB):
+        try:
+            p = os.path.join(d, fname)
+            if os.path.isfile(p):
+                return p
+        except Exception:
+            pass
+    return ""
+
+
+def ensure_file_dir():
+    """v3.5.49: вернуть актуальный FILE_DIR, на Android перед приемом файла
+    пер-проверяем доступ к общему хранилищу (разрешение могло появиться после
+    старта — тогда переключаемся на Download/HearYou/files глобально)."""
+    global FILE_DIR
+    if FILE_DIR != _FILE_DIR_PUB:
+        try:
+            os.makedirs(_FILE_DIR_PUB, exist_ok=True)
+            probe = os.path.join(_FILE_DIR_PUB, ".hy_probe")
+            with open(probe, "w"):
+                pass
+            os.remove(probe)
+            FILE_DIR = _FILE_DIR_PUB
+        except Exception:
+            pass   # нет разрешения / scoped storage — остаёмся в приватной папке
+    try:
+        os.makedirs(FILE_DIR, exist_ok=True)
+    except Exception:
+        pass
+    return FILE_DIR
+
+
 FILE_SENT_PATH = os.path.join(FILE_DIR, "sent.json")
 FILE_CHUNK = 32 * 1024          # байт сырых данных в одном пакете
                                 # v3.5.34: 48К -> 32К — мельче пакеты: меньше
