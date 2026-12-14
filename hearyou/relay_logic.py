@@ -8,7 +8,7 @@ import os
 import threading
 import time
 import traceback
-from hearyou.common import ADDR_RE, CONFIG_PATH, DEDUPE_SEC, OUTBOX_PATH, PEERS_PATH, PRESENCE_TTL, RATE_LIMITS, REKEY_SEC, SECRET_PATH, load_json, load_store, packet_mac, prune_seen, read_enc_file, replay_ok, save_json, save_store, stream_xor, write_enc_file
+from hearyou.common import ADDR_RE, CONFIG_PATH, DATA_HOME, DEDUPE_SEC, OUTBOX_PATH, PEERS_PATH, PRESENCE_TTL, RATE_LIMITS, REKEY_SEC, SECRET_PATH, load_json, load_store, packet_mac, prune_seen, read_enc_file, replay_ok, save_json, save_store, stream_xor, write_enc_file
 from hearyou.crypto import _KX_P, auth_proof, kx_pack, kx_pub, room_id, room_key, session_key
 from hearyou.history import hist_flush, hist_mark_dirty
 from hearyou.mqtt import MQTT_PREFIX, MiniMqtt
@@ -64,6 +64,23 @@ class RelayMixin:
                 self._mqtt_publish_presence()
             except Exception:
                 traceback.print_exc()
+            try:
+                # v3.5.53: пока окно спрятано в трей — не чаще раза в 10 минут
+                # подтверждаем в hearyou_diag.txt, что процесс жив и presence
+                # (значит и приём сообщений) продолжает работать. Если юзер
+                # снова пожалуется «закрыл в трей — мне не могут отправить»,
+                # отсутствие строк «tray: alive» покажет, что процесс умер.
+                if getattr(self.app, "_win_hidden", False):
+                    _tn = time.time()
+                    if _tn - getattr(self, "_tray_diag_t", 0.0) >= 600.0:
+                        self._tray_diag_t = _tn
+                        with open(os.path.join(DATA_HOME,
+                                               "hearyou_diag.txt"), "a",
+                                  encoding="utf-8") as _f:
+                            _f.write(time.strftime("%H:%M:%S ")
+                                     + "tray: alive (сеть работает)\n")
+            except Exception:
+                pass
             try:
                 # v3.4.7: пиры через реле, молчащие дольше PRESENCE_TTL, — офлайн.
                 # Раньше статус «в сети» висел вечно (пир вышел — а у тебя онлайн).

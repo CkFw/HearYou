@@ -934,6 +934,9 @@ class BubbleRow(BoxLayout):
         self._vm_ev = None
         # v3.5.25: сохраняемый прогресс ГС (пауза/возобновление) и счётчик времени
         self._vm_last_pos = 0.0
+        # v3.5.53: флаг «worker уже доложил pos>0» — защита тика визуала от
+        # самоотмены в первые ~100 мс после старта (см. _vm_update)
+        self._vm_seen_play = False
         self._vm_dur_lb = None
         self._vm_dur_txt = ""
         self._vm_dur_total = 0.0
@@ -1603,6 +1606,7 @@ class BubbleRow(BoxLayout):
             playing = False
         if playing:
             self._vm_last_pos = pos
+            self._vm_seen_play = True   # v3.5.53: увидели первый pos>0 у worker'а
         elif other:
             self._vm_last_pos = 0.0
         use = pos if playing else self._vm_last_pos
@@ -1621,5 +1625,17 @@ class BubbleRow(BoxLayout):
         for i, col in enumerate(self._vm_bars):
             col.rgba = VM_BAR_ON if i < k else VM_BAR_OFF
         if not playing and self._vm_ev is not None:
-            self._vm_ev.cancel()
-            self._vm_ev = None
+            # v3.5.53: тик больше не убивает сам себя сразу после старта.
+            # Раньше: worker обновляет st["pos"] только ПОСЛЕ первого
+            # блокирующего write (~100 мс ПК / буфер AudioTrack на Android),
+            # а первый же синхронный _vm_update() из _vm_toggle видел
+            # pos==0.0 -> playing=False -> cancel -> интервал умирал до
+            # первого тика, и визуал ГС никогда не двигался (звук при этом
+            # играл). Теперь отменяем тик только когда наше ГС точно
+            # закончилось/остановлено (уже видели pos>0), играет другое ГС
+            # или плеера нет вовсе; пока worker ещё не доложил pos>0 —
+            # тик живёт и ждёт.
+            if other or pl is None or self._vm_seen_play:
+                self._vm_ev.cancel()
+                self._vm_ev = None
+            self._vm_seen_play = False
