@@ -472,15 +472,27 @@ class DrawerMixin:
                 _aact.unbind(on_activity_result=_res)
             except Exception:
                 pass
-            if res_code != -1 or data is None:
-                self._avlog("saf: фото не выбрано (код %s)" % res_code)
-                self.set_conn("Фото не выбрано", "warn")
-                return
-            self._avlog("saf: фото выбрано, копирую")
-            self.set_conn("Копирую фото…", "")
-            threading.Thread(target=self._avatar_saf_worker,
-                             args=(autoclass, activity, data.getData()),
-                             name="hy-avatar-saf", daemon=True).start()
+            # v3.5.60: p4a вызывает on_activity_result в UI-потоке ANDROID, а не в
+            # Kivy-потоке. В этом колбэке нельзя трогать ни виджеты, ни файлы —
+            # именно здесь крашилось сразу после возврата из проводника.
+            # Забираем только результат и перекидываем всю работу в Kivy-поток
+            # с секундной отсрочкой: SDL в это время восстанавливает GL-поверхность.
+            uri = data.getData() if (res_code == -1 and data is not None) else None
+            Clock.schedule_once(
+                lambda dt: self._avatar_saf_result(autoclass, activity, uri,
+                                                   res_code), 1.0)
+
+    def _avatar_saf_result(self, autoclass, activity, uri, res_code):
+        """v3.5.60: продолжение SAF-выбора — уже в Kivy-потоке (см. _res)."""
+        if uri is None:
+            self._avlog("saf: фото не выбрано (код %s)" % res_code)
+            self.set_conn("Фото не выбрано", "warn")
+            return
+        self._avlog("saf: фото выбрано, копирую")
+        self.set_conn("Копирую фото…", "")
+        threading.Thread(target=self._avatar_saf_worker,
+                         args=(autoclass, activity, uri),
+                         name="hy-avatar-saf", daemon=True).start()
 
         _aact.bind(on_activity_result=_res)
         try:
@@ -600,8 +612,10 @@ class DrawerMixin:
                 lambda dt, m="Фото не скопировалось: " + str(e)[:60]:
                     self.set_conn(m, "bad"))
             return
+        # v3.5.60: отсрочка — даём приложению устаканиться после возврата из
+        # проводника, прежде чем трогать PIL и UI
         Clock.schedule_once(
-            lambda dt, p=out_path: self._set_avatar_photo(p), 0)
+            lambda dt, p=out_path: self._set_avatar_photo(p), 0.5)
 
     def _pick_avatar_file(self, fc):
         sel = list(getattr(fc, "selection", []) or [])
@@ -640,12 +654,12 @@ class DrawerMixin:
             lambda dt: self._avatar_apply(path, is_gif, data), 0)
 
     def _avatar_apply(self, path, is_gif, data):
+        # v3.5.60: развязка. Сначала ТОЛЬКО файлы и cfg — если даже упадём дальше
+        # нативно, следующий старт поднимет аватарку из этих же данных (они
+        # проверяются PIL в _load_my_avatar). Вся UI-часть — отдельным тиком.
         try:
             self._avlog("применение: пишу enc-файл")
             write_enc_file(AVATAR_PATH, data)
-            # v3.1.9: Kivy кэширует текстуры по имени файла — новый файл под
-            # тем же путём (hearyou_avatar.jpg) возвращал СТАРУЮ картинку до
-            # перезапуска. Строим CoreImage из байтов в памяти (nocache).
             if is_gif:
                 # v3.5.56: GIF-анимация живёт в plaintext-кэше — Kivy крутит
                 # кадры только из реального файла. Пир получает те же байты
@@ -653,39 +667,62 @@ class DrawerMixin:
                 with open(AVATAR_GIF_PATH, "wb") as f:
                     f.write(data)
                 self._avlog("применение: gif-кэш записан")
-                self._my_avatar = CoreImage(AVATAR_GIF_PATH, nocache=True)
             else:
                 # v3.5.59: текстура из файла, не из BytesIO (см. _load_my_avatar)
                 with open(AVATAR_TEX_PATH, "wb") as f:
                     f.write(data)
-                self._my_avatar = CoreImage(AVATAR_TEX_PATH, nocache=True)
-            self._avlog("применение: CoreImage готов")
-            self.close_modal()
-            self._apply_my_avatar_widgets()
-            self._avlog("применение: виджеты обновлены")
-            # v3.5.59: cfg пишем ПОСЛЕДНИМ — если краш случился выше (CoreImage,
-            # виджеты), следующий старт не попытается грузить аватарку и цикл
-            # «упало — не открывается» рвётся сразу
+                self._avlog("применение: tex-кэш записан")
+            # v3.5.60: cfg пишем сразу после файлов — цикл «упало — не
+            # открывается» рвётся независимо от того, что случится в UI-тике
             cfg = load_json(CONFIG_PATH, {})
             cfg["avatar_photo"] = True
             cfg["avatar_gif"] = bool(is_gif)
             save_json(CONFIG_PATH, cfg)
-            self.set_conn("Фото установлено", "ok")
-            # v3.5.58: отправка профиля пиром ушла из UI-потока в фон — сетевая
-            # операция на UI-потоке могла подвешивать приложение
-            def _push_bg():
-                try:
-                    self.backend.push_my_prof()
-                except Exception:
-                    pass
-            threading.Thread(target=_push_bg,
-                             name="hy-prof-push", daemon=True).start()
-            self._avlog("применение: готово")
+            self.set_conn("Применяю фото…", "")
+            self._avlog("применение: файлы готовы, UI отдельным тиком")
+            Clock.schedule_once(
+                lambda dt: self._avatar_finish_ui(is_gif), 1.0)
         except Exception:
             traceback.print_exc()
             self._avlog("применение: ОШИБКА (см. hearyou_error.txt)")
             self.set_conn("Не удалось открыть фото", "bad")
 
+    def _avatar_finish_ui(self, is_gif):
+        """v3.5.60: UI-часть применения аватарки — отдельный тик, каждый шаг
+        со своей страховкой. Падение любого шага больше не убивает файлы,
+        сохранённые в _avatar_apply, и не роняет приложение целиком."""
+        try:
+            p = AVATAR_GIF_PATH if is_gif else AVATAR_TEX_PATH
+            self._avlog("применение: создаю текстуру")
+            self._my_avatar = CoreImage(p, nocache=True)
+            self._avlog("применение: CoreImage готов")
+        except Exception:
+            traceback.print_exc()
+            # фото уже сохранено и уйдёт пиром — просто показываем инициалы
+            self._my_avatar = None
+            self._avlog("применение: CoreImage не создался — покажу инициалы")
+        try:
+            self.close_modal()
+        except Exception:
+            traceback.print_exc()
+            self._avlog("применение: close_modal упал (см. hearyou_error.txt)")
+        try:
+            self._apply_my_avatar_widgets()
+            self._avlog("применение: виджеты обновлены")
+        except Exception:
+            traceback.print_exc()
+            self._avlog("применение: виджеты не обновились (см. hearyou_error.txt)")
+        self.set_conn("Фото установлено", "ok")
+        # v3.5.58: отправка профиля пиром ушла из UI-потока в фон — сетевая
+        # операция на UI-потоке могла подвешивать приложение
+        def _push_bg():
+            try:
+                self.backend.push_my_prof()
+            except Exception:
+                pass
+        threading.Thread(target=_push_bg,
+                         name="hy-prof-push", daemon=True).start()
+        self._avlog("применение: готово")
     def _clear_avatar_photo(self):
         try:
             if os.path.isfile(AVATAR_PATH):
