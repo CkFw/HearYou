@@ -136,22 +136,121 @@ allow_anonymous true
 
 ---
 
-## Вариант 3: Docker (если удобнее контейнер)
+## Вариант 3: Docker (подробно)
 
-На любом сервере с Docker одной командой:
+Docker — это способ запускать программы в изолированных «контейнерах». Не обязательно разбираться, как он устроен внутри: брокер ставится без пакетов, не трогает остальную систему, и его можно удалить одной командой без следов. Если у тебя уже есть сервер (например, виртуалка с Ubuntu из варианта 1) — этот способ даже проще, чем `apt install mosquitto`.
+
+### Шаг 1. Ставим Docker
+
+Зайди на сервер по SSH и выполни официальную команду установки (работает на Ubuntu/Debian/CentOS):
 
 ```bash
-mkdir -p /tmp/mq && cat > /tmp/mq/mosquitto.conf <<'EOF'
+curl -fsSL https://get.docker.com | sh
+```
+
+Проверка, что встал:
+
+```bash
+docker --version
+```
+
+Должно напечатать что-то вроде `Docker version 27.x.x, build ...`. Виртуалке с 1 ГБ памяти Docker хватает с запасом — сам Docker в простое ест совсем немного.
+
+### Шаг 2. Готовим папку и конфиг
+
+Конфиг mosquitto — один файл на две строки. Сразу кладём его в постоянное место (не в /tmp, чтобы не пропал после перезагрузки):
+
+```bash
+sudo mkdir -p /opt/hearyou-broker
+sudo tee /opt/hearyou-broker/mosquitto.conf > /dev/null <<'EOF'
 listener 1883
 allow_anonymous true
 EOF
-docker run -d --name mosquitto --restart=always \
+```
+
+Что означают эти две строки:
+
+- `listener 1883` — слушать MQTT на порту 1883 (обычный TCP; 8883 значил бы TLS, см. конец гайда);
+- `allow_anonymous true` — пускать без логина/пароля (HearYou пока не умеет авторизацию; сообщения и так зашифрованы сквозным шифрованием).
+
+### Шаг 3. Запускаем брокер в контейнере
+
+```bash
+sudo docker run -d \
+  --name mosquitto \
+  --restart=always \
   -p 1883:1883 \
-  -v /tmp/mq/mosquitto.conf:/mosquitto/config/mosquitto.conf \
+  -v /opt/hearyou-broker/mosquitto.conf:/mosquitto/config/mosquitto.conf \
   eclipse-mosquitto:2
 ```
 
-Дальше всё то же: `hearyou.json` → `"mqtt_broker": "IP_сервера:1883"`.
+Разбор по частям, чтобы было понятно, что ты запустил:
+
+| Кусок | Что делает |
+|---|---|
+| `-d` | запустить в фоне (не занимать терминал) |
+| `--name mosquitto` | имя контейнера — по нему удобно смотреть логи и управлять |
+| `--restart=always` | сам поднимется после перезагрузки сервера и падений |
+| `-p 1883:1883` | пробросить порт: внешний 1883 → порт 1883 внутри контейнера |
+| `-v ...mosquitto.conf:...` | подложить наш конфиг внутрь контейнера |
+| `eclipse-mosquitto:2` | официальный образ Mosquitto версии 2 (скачается сам при первом запуске) |
+
+### Шаг 4. Проверяем
+
+```bash
+sudo docker ps                          # контейнер в списке, статус Up
+sudo docker logs --tail 20 mosquitto    # в логах: "Opening ipv4 listen socket on port 1883"
+```
+
+Мини-тест прямо на сервере:
+
+```bash
+sudo docker run --rm eclipse-mosquitto:2 mosquitto_sub -h <IP_СЕРВЕРА> -p 1883 -t test &
+sudo docker run --rm eclipse-mosquitto:2 mosquitto_pub -h <IP_СЕРВЕРА> -p 1883 -t test -m "привет"
+```
+
+Если `привет` напечаталось — брокер принимает подключения по сети. Не забудь открыть порт 1883 на фаерволе и (для облачных серверов) в панели провайдера — см. «Открываем порт» в варианте 1.
+
+### Шаг 5. Подключаем HearYou
+
+В `hearyou.json` у себя и у всех собеседников:
+
+```json
+{
+  "mqtt_broker": "IP_сервера:1883"
+}
+```
+
+Перезапусти приложение. Всё: room живёт на твоём брокере, публичные остаются запасными.
+
+### Управление на каждый день
+
+```bash
+sudo docker restart mosquitto        # перезапустить (например, после правки конфига)
+sudo docker stop mosquitto           # остановить
+sudo docker start mosquitto          # запустить снова
+sudo docker logs -f mosquitto        # смотреть логи вживую (выход — Ctrl+C)
+sudo docker rm -f mosquitto          # удалить контейнер целиком
+```
+
+Правку конфига подхватываем так: отредактировал `/opt/hearyou-broker/mosquitto.conf` → `sudo docker restart mosquitto`.
+
+Обновить версию брокера:
+
+```bash
+sudo docker pull eclipse-mosquitto:2
+sudo docker rm -f mosquitto
+# затем повторить команду docker run из шага 3
+```
+
+Контейнер хранит только конфиг из нашего файла — история чатов у пользователей не на брокере, удалять/пересоздавать его можно сколько угодно, ничего не потеряется.
+
+### Частые проблемы
+
+- **`port is already allocated`** — порт 1883 уже занят (например, стоит системный mosquitto из варианта 1: `sudo systemctl stop mosquitto && sudo systemctl disable mosquitto`).
+- **Контейнер сразу падает** — смотри `docker logs mosquitto`; чаще всего опечатка в конфиге (mosquitto 2 без `listener` слушает только localhost — строка `listener 1883` обязательна).
+- **С сервера работает, снаружи нет** — закрыт порт: проверь `sudo ufw status` и правила панели провайдера (Security List в Oracle).
+- **HearYou подключается, но пира не видно** — собеседник не прописал тот же `mqtt_broker` или рядом сработал запасной публичный: убедись, что у обоих одинаковый адрес, и перезапустите приложения оба.
 
 ---
 
