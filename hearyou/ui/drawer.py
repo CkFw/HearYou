@@ -17,6 +17,8 @@ from kivy.uix.widget import Widget
 import base64
 import io
 import os
+import threading
+import time
 from hashlib import md5
 import traceback
 from hearyou.audio import is_phone
@@ -211,11 +213,56 @@ class DrawerMixin:
                 # v3.5.56: GIF-аватар грузим из реального файла — Kivy крутит
                 # анимацию GIF только из файла (BytesIO не анимируется)
                 if cfg.get("avatar_gif") and os.path.isfile(AVATAR_GIF_PATH):
-                    self._my_avatar = CoreImage(AVATAR_GIF_PATH, nocache=True)
-                else:
-                    self._my_avatar = CoreImage(
-                        io.BytesIO(read_enc_file(AVATAR_PATH)),
-                        ext="jpg", nocache=True)
+                    # v3.5.57: проверяем, что GIF-кэш валиден, прежде чем отдать
+                    # его нативному загрузчику (битый файл ронял приложение)
+                    try:
+                        with open(AVATAR_GIF_PATH, "rb") as f:
+                            head = f.read(6)
+                    except Exception:
+                        head = b""
+                    if head[:4] == b"GIF8":
+                        try:
+                            from PIL import Image
+                            with Image.open(AVATAR_GIF_PATH) as im:
+                                im.load()
+                            self._my_avatar = CoreImage(AVATAR_GIF_PATH,
+                                                        nocache=True)
+                        except Exception:
+                            self._my_avatar = None
+                            cfg["avatar_gif"] = False
+                    else:
+                        cfg["avatar_gif"] = False
+                if self._my_avatar is None:
+                    data = read_enc_file(AVATAR_PATH)
+                    # v3.5.57: PIL-проверка перед CoreImage — битый/обрезанный JPEG
+                    # (например, приложение убили посреди записи) валит нативный
+                    # загрузчик segfault'ом при запуске. Лечим: файл прочь, флаги
+                    # в false, приложение стартует без аватарки.
+                    ok = False
+                    try:
+                        from PIL import Image
+                        with Image.open(io.BytesIO(data)) as im:
+                            # v3.5.57: именно полная декодация (load), verify()
+                            # пропускает обрезанные JPEG
+                            im.load()
+                        ok = True
+                    except Exception:
+                        ok = False
+                    if ok:
+                        self._my_avatar = CoreImage(
+                            io.BytesIO(data), ext="jpg", nocache=True)
+                    else:
+                        try:
+                            os.remove(AVATAR_PATH)
+                        except Exception:
+                            pass
+                        cfg["avatar_photo"] = False
+                        cfg["avatar_gif"] = False
+                    if not cfg.get("avatar_photo"):
+                        try:
+                            save_json(CONFIG_PATH, cfg)
+                        except Exception:
+                            pass
         except Exception:
             self._my_avatar = None
 
@@ -296,6 +343,12 @@ class DrawerMixin:
             if native:
                 self._set_avatar_photo(native)
                 return
+        else:
+            # v3.5.57: на телефоне — системный проводник Android (SAF), тот же
+            # механизм, что у кнопки «Файл». Kivy-FileChooser на Android зависал
+            # (scoped storage прячет файлы), приложение приходилось убивать.
+            self._android_pick_avatar()
+            return
         start = os.path.expanduser("~")
         for cand in (os.path.expanduser("~/Pictures"),
                      "/storage/emulated/0/DCIM/Camera",
@@ -366,6 +419,167 @@ class DrawerMixin:
                                        lambda i: self.close_modal()))
         self._show_modal("Установить фото", [hnav, fc, row])
 
+    def _android_pick_avatar(self):
+        """v3.5.57: системный проводник Android (SAF, ACTION_OPEN_DOCUMENT).
+        На всех версиях Android, без разрешений (доступ даёт сам выборщик).
+        GIF тоже приходит — mime image/* включает image/gif."""
+        try:
+            from hearyou.audio import _jni
+            autoclass, ja = _jni()
+            import android.activity as _aact
+        except Exception as e:
+            self.set_conn("Проводник недоступен: " + str(e)[:60], "bad")
+            return
+        activity = None
+        for cls in ("org.kivy.android.PythonActivity",
+                    "ru.iiec.pydroid3.PydroidActivity",
+                    "ru.iiec.pydroid3.MainActivity"):
+            try:
+                activity = getattr(autoclass(cls), "mActivity", None)
+            except Exception:
+                activity = None
+            if activity is not None:
+                break
+        if activity is None:
+            self.set_conn("Android-activity не найдена", "bad")
+            return
+        Intent = autoclass("android.content.Intent")
+        it = Intent(Intent.ACTION_OPEN_DOCUMENT)
+        it.setType("image/*")
+        it.addCategory(Intent.CATEGORY_OPENABLE)
+
+        def _res(req, res_code, data):
+            if req != 4245:
+                return
+            try:
+                _aact.unbind(on_activity_result=_res)
+            except Exception:
+                pass
+            if res_code != -1 or data is None:
+                self.set_conn("Фото не выбрано", "warn")
+                return
+            self.set_conn("Копирую фото…", "")
+            threading.Thread(target=self._avatar_saf_worker,
+                             args=(autoclass, activity, data.getData()),
+                             name="hy-avatar-saf", daemon=True).start()
+
+        _aact.bind(on_activity_result=_res)
+        try:
+            activity.startActivityForResult(it, 4245)
+        except Exception as e:
+            traceback.print_exc()
+            try:
+                _aact.unbind(on_activity_result=_res)
+            except Exception:
+                pass
+            self.set_conn("Проводник не открылся: " + str(e)[:60], "bad")
+
+    def _avatar_saf_worker(self, autoclass, activity, uri):
+        """v3.5.57: копия content:// в кэш приложения — Java-каналами
+        (FileChannel.transferFrom, как у кнопки «Файл» в v3.5.51: переливание
+        байтов через pyjnius давало битые копии на части прошивок). Потом —
+        обычная обработка аватарки из готового файла."""
+        try:
+            resolver = activity.getContentResolver()
+            name = None
+            src_size = -1
+            try:
+                cur = resolver.query(uri, None, None, None, None)
+                if cur is not None:
+                    try:
+                        if cur.moveToFirst():
+                            _oc = autoclass("android.provider.OpenableColumns")
+                            idx = cur.getColumnIndex(_oc.DISPLAY_NAME)
+                            if idx >= 0:
+                                name = cur.getString(idx)
+                            idx = cur.getColumnIndex(_oc.SIZE)
+                            if idx >= 0 and not cur.isNull(idx):
+                                src_size = cur.getLong(idx)
+                    finally:
+                        cur.close()
+            except Exception:
+                name = None
+                src_size = -1
+            name = os.path.basename(str(name or ""))[:80] or "photo"
+            ext = os.path.splitext(name)[1].lower()
+            if ext not in (".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp"):
+                ext = ""   # разберёмся по содержимому в _set_avatar_photo
+            cache = str(activity.getCacheDir().getAbsolutePath())
+            out_dir = os.path.join(cache, "avatar")
+            os.makedirs(out_dir, exist_ok=True)
+            out_path = os.path.join(out_dir, "pick" + ext)
+
+            def _copy_java():
+                Channels = autoclass("java.nio.channels.Channels")
+                FOS = autoclass("java.io.FileOutputStream")
+                inp = resolver.openInputStream(uri)
+                try:
+                    fos = FOS(out_path)
+                    try:
+                        ch_out = fos.getChannel()
+                        ch_in = Channels.newChannel(inp)
+                        try:
+                            pos = 0
+                            while True:
+                                n = ch_out.transferFrom(ch_in, pos, 1 << 20)
+                                if n <= 0:
+                                    break
+                                pos += n
+                        finally:
+                            try:
+                                ch_in.close()
+                            except Exception:
+                                pass
+                            try:
+                                ch_out.close()
+                            except Exception:
+                                pass
+                    finally:
+                        try:
+                            fos.close()
+                        except Exception:
+                            pass
+                finally:
+                    try:
+                        inp.close()
+                    except Exception:
+                        pass
+
+            for _attempt in range(3):
+                try:
+                    _copy_java()
+                    break
+                except Exception:
+                    if _attempt == 2:
+                        raise
+                    time.sleep(0.05)
+            size = os.path.getsize(out_path)
+            if src_size >= 0 and size != src_size:
+                _copy_java()
+                size = os.path.getsize(out_path)
+                if size != src_size:
+                    raise IOError("копия %d из %d байт — источник не читается"
+                                  % (size, src_size))
+            # без расширения определяем тип по магическим байтам
+            if not ext:
+                with open(out_path, "rb") as f:
+                    head = f.read(8)
+                if head[:4] == b"GIF8":
+                    out_path += ".gif"
+                elif head[:3] == b"\xff\xd8\xff":
+                    out_path += ".jpg"
+                else:
+                    out_path += ".png"
+                os.rename(os.path.join(out_dir, "pick"), out_path)
+        except Exception as e:
+            traceback.print_exc()
+            Clock.schedule_once(
+                lambda dt, m="Фото не скопировалось: " + str(e)[:60]:
+                    self.set_conn(m, "bad"))
+            return
+        Clock.schedule_once(
+            lambda dt, p=out_path: self._set_avatar_photo(p), 0)
+
     def _pick_avatar_file(self, fc):
         sel = list(getattr(fc, "selection", []) or [])
         if not sel:
@@ -374,14 +588,32 @@ class DrawerMixin:
         self._set_avatar_photo(sel[0])
 
     def _set_avatar_photo(self, path):
+        # v3.5.57: конвертация (Pillow) ушла в фоновый поток — большое фото на
+        # UI-потоке подвешивало приложение (на телефоне выглядело как «зависло»)
+        self.set_conn("Обрабатываю фото…", "")
+        threading.Thread(target=self._avatar_convert_worker,
+                         args=(str(path),),
+                         name="hy-avatar-conv", daemon=True).start()
+
+    def _avatar_convert_worker(self, path):
         try:
             # v3.5.56: .gif — анимированный квадратный GIF (Pillow), остальное —
             # как раньше, квадратный JPEG
-            is_gif = str(path).lower().endswith(".gif")
+            is_gif = path.lower().endswith(".gif")
             if is_gif:
                 data = _avatar_gif(path)
             else:
                 data = _avatar_square_jpeg(path)
+        except Exception:
+            traceback.print_exc()
+            Clock.schedule_once(
+                lambda dt: self.set_conn("Не удалось открыть фото", "bad"), 0)
+            return
+        Clock.schedule_once(
+            lambda dt: self._avatar_apply(path, is_gif, data), 0)
+
+    def _avatar_apply(self, path, is_gif, data):
+        try:
             write_enc_file(AVATAR_PATH, data)
             cfg = load_json(CONFIG_PATH, {})
             cfg["avatar_photo"] = True
