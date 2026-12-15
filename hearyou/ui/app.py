@@ -6,6 +6,7 @@ from kivy.app import App
 from kivy.clock import Clock
 from kivy.core.window import Window
 from kivy.metrics import dp
+from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.image import Image
 import os
 import sys
@@ -14,12 +15,12 @@ import traceback
 from hearyou.compat import _SOUND_OK, _TRAY_OK, pystray, winsound
 from hearyou.audio import _SDAudio, is_phone
 from hearyou.backend import Backend
-from hearyou.common import (AVATAR_GIF_PATH, AVATAR_PATH, CONFIG_PATH,
-                            DATA_HOME, NICK_RE, VERSION, _RESOURCE_DIR,
-                            _SCRIPT_DIR, _bg_notify_cancel, _bg_notify_start,
-                            boot_state_read, boot_state_write, debug_log,
-                            ensure_file_dir, load_json, save_json)
-from hearyou.design import BG, _apply_theme
+from hearyou.common import (AVATAR_GIF_PATH, AVATAR_PATH, AVATAR_TEX_PATH,
+                            CONFIG_PATH, DATA_HOME, NICK_RE, VERSION,
+                            _RESOURCE_DIR, _SCRIPT_DIR, _bg_notify_cancel,
+                            _bg_notify_start, boot_state_read, boot_state_write,
+                            debug_log, ensure_file_dir, load_json, save_json)
+from hearyou.design import ACCENT_BTN, BG, _apply_theme
 from hearyou.ui.actions import ComposeMixin
 from hearyou.ui.call_ui import CallUiMixin
 from hearyou.ui.drawer import DrawerMixin
@@ -52,7 +53,7 @@ class HearyouApp(RegScreenMixin, ChatScreenMixin, DrawerMixin, ChatViewMixin,
                 debug_log("hearyou_error.txt",
                           "аварийный запуск: прошлый запуск упал (крах №%d) — "
                           "сбрасываю аватарку" % crashes)
-                for p in (AVATAR_PATH, AVATAR_GIF_PATH):
+                for p in (AVATAR_PATH, AVATAR_GIF_PATH, AVATAR_TEX_PATH):
                     try:
                         os.remove(p)
                     except Exception:
@@ -319,15 +320,61 @@ class HearyouApp(RegScreenMixin, ChatScreenMixin, DrawerMixin, ChatViewMixin,
                               "заново", "warn")
             except Exception:
                 pass
+            try:
+                self._show_crash_report()
+            except Exception:
+                traceback.print_exc()
+
+    def _show_crash_report(self):
+        """v3.5.59: после аварийного запуска показываем хвост журналов на экране
+        (можно заскринить и прислать) — вместо logcat/adb."""
+        parts = []
+        for fname in ("hearyou_error.txt", "hearyou_avatar_log.txt"):
+            try:
+                with open(os.path.join(DATA_HOME, fname), "r",
+                          encoding="utf-8", errors="replace") as f:
+                    txt = f.read()[-1200:]
+                if txt.strip():
+                    parts.append("== " + fname + " ==" + chr(10) + txt)
+            except Exception:
+                pass
+        body = (chr(10) + chr(10)).join(parts) or "журналы пусты"
+        from kivy.uix.label import Label as _KLabel
+        from kivy.uix.scrollview import ScrollView as _SV
+        lbl = _KLabel(text=body, markup=False, font_size=dp(11),
+                      halign="left", valign="top",
+                      size_hint=(1, None), height=dp(200),
+                      color=(0.85, 0.87, 0.9, 1))
+        lbl.bind(width=lambda i, w: setattr(i, "text_size", (w, None)))
+        lbl.bind(texture_size=lambda i, s: setattr(i, "height", s[1]))
+        sv = _SV(size_hint=(1, None), height=dp(330), bar_width=dp(2))
+        sv.add_widget(lbl)
+        row = BoxLayout(size_hint_y=None, height=dp(48), spacing=dp(8))
+        row.add_widget(self._modal_btn("Понятно", ACCENT_BTN,
+                                       lambda i: self.close_modal()))
+        self._show_modal("Отчёт после аварийного запуска", [sv, row])
 
     def on_pause(self):
-        # v3.5.58: ушли в фон — для сторожа запуска это чистое завершение сессии
-        # (если Android прибьёт нас в фоне, это не должно считаться крахом)
+        # v3.5.59: флаг «booting» здесь больше НЕ снимаем. Раньше он снимался —
+        # и краш сразу после возврата из системного проводника (SAF) не
+        # считался крахом: следующий старт шёл обычным путём и падал снова.
+        return True
+
+    def on_resume(self):
+        # v3.5.59: вернулись в приложение (из проводника и т.п.) — снова под
+        # наблюдением: если упадём в течение 12 с, следующий старт будет
+        # аварийным сразу, а не со второй попытки
         try:
-            boot_state_write({"booting": False, "crashes": 0})
+            boot_state_write({"booting": True,
+                              "crashes": int(boot_state_read().get("crashes")
+                                             or 0)})
         except Exception:
             pass
-        return True
+        try:
+            Clock.unschedule(self._boot_ok)
+        except Exception:
+            pass
+        Clock.schedule_once(self._boot_ok, 12)
 
     def on_stop(self):
         try:

@@ -705,19 +705,51 @@ def photo_avatar(core, d, online=None):
 
 
 def _avatar_square_jpeg(path, size=256, quality=85):
-    """v3.1.0: квадратный JPEG для аватара (центр-кроп). Без PIL — сырой файл."""
+    """v3.1.0: квадратный JPEG для аватара (центр-кроп). Без PIL — сырой файл.
+    v3.5.59: Image.draft() — JPEG декодируется СРАЗУ в уменьшенном масштабе.
+    Раньше фото с камеры (12–108 Мп) целиком ложилось в RAM (сотни МБ), Android
+    убивал приложение по памяти — «выбрал фото в проводнике и выкинуло». На ПК
+    памяти много, поэтому там работало. Плюс предохранитель по габаритам
+    (читается из заголовка, бесплатно) и разворот по EXIF."""
     try:
         import PIL.Image as PILImage
     except Exception:
         PILImage = None
     if PILImage is not None:
-        im = PILImage.open(path).convert("RGB")
+        im = PILImage.open(path)
+        try:
+            w0, h0 = im.size
+        except Exception:
+            w0 = h0 = 0
+        if w0 * h0 > 48000000:   # > 48 Мп — даже не декодируем
+            try:
+                im.close()
+            except Exception:
+                pass
+            raise RuntimeError("фото слишком большое (%dx%d) — выбери поменьше"
+                               % (w0, h0))
+        # draft() выбирает родной масштаб декодера JPEG (1/2..1/8) так, чтобы
+        # результат был не меньше цели — RAM падает в десятки раз
+        try:
+            im.draft("RGB", (size * 2, size * 2))
+        except Exception:
+            pass
+        try:
+            from PIL import ImageOps
+            im = ImageOps.exif_transpose(im)   # фото с камеры бывает повёрнутым
+        except Exception:
+            pass
+        im = im.convert("RGB")
         w, h = im.size
         side = min(w, h)
         im = im.crop(((w - side) // 2, (h - side) // 2,
                       (w + side) // 2, (h + side) // 2)).resize((size, size))
         buf = io.BytesIO()
         im.save(buf, format="JPEG", quality=quality)
+        try:
+            im.close()
+        except Exception:
+            pass
         return buf.getvalue()
     if not str(path).lower().endswith((".jpg", ".jpeg")):
         raise RuntimeError("для этого формата нужен Pillow")
@@ -739,6 +771,17 @@ def _avatar_gif(path, size=256):
     except Exception:
         ImageSequence = None
     im = PILImage.open(path)
+    # v3.5.59: габарит кадра из заголовка — гигантские GIF не декодируем вовсе
+    try:
+        fw0, fh0 = im.size
+    except Exception:
+        fw0 = fh0 = 0
+    if fw0 * fh0 > 16000000:   # кадр больше ~16 Мп
+        try:
+            im.close()
+        except Exception:
+            pass
+        raise RuntimeError("GIF слишком большой (%dx%d)" % (fw0, fh0))
     frames = []
     if ImageSequence is not None:
         for fr in ImageSequence.Iterator(im):

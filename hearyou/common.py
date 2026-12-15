@@ -16,7 +16,7 @@ import struct
 import sys
 import threading
 import time
-VERSION = "3.5.58"
+VERSION = "3.5.59"
 
 PROTO = "hearyou/v1"
 NICK_RE = re.compile(r"^[a-z0-9_-]{3,20}$")
@@ -112,6 +112,10 @@ BOOT_STATE_PATH = os.path.join(DATA_HOME, "boot_state.json")
 PEERS_PATH = os.path.join(DATA_HOME, "hearyou_peers.json")
 SECRET_PATH = os.path.join(DATA_HOME, "hearyou_secret.bin")
 AVATAR_PATH = os.path.join(DATA_HOME, "hearyou_avatar.jpg")
+# v3.5.59: расшифрованная копия аватарки для текстуры — Kivy грузит из файла,
+# а не из BytesIO (на Android путь через память при сбое роняет приложение
+# нативно, без traceback)
+AVATAR_TEX_PATH = os.path.join(DATA_HOME, "hearyou_avatar_tex.jpg")
 # v3.5.56: plaintext-кэш GIF-аватара рядом с данными — Kivy крутит анимацию
 # только из реального файла (BytesIO для GIF-лоадера не работает)
 AVATAR_GIF_PATH = os.path.join(DATA_HOME, "hearyou_avatar_anim.gif")
