@@ -668,7 +668,10 @@ def avatar_label(nick, d, online=None):
 
 
 def photo_avatar(core, d, online=None):
-    """v3.1.0: круглая фото-аватарка из CoreImage (+ точка online как в avatar_label)."""
+    """v3.1.0: круглая фото-аватарка из CoreImage (+ точка online как в avatar_label).
+    v3.5.56: если CoreImage — анимированный GIF (anim_available), кадры крутятся:
+    подписываемся на on_texture (ядро Kivy само тикает кадры по anim_delay) и
+    подменяем текстуру эллипса."""
     root = FloatLayout(size_hint=(None, None), size=(d, d))
     tex = getattr(core, "texture", None)
     dd = max(d * 0.26, dp(11))
@@ -678,6 +681,15 @@ def photo_avatar(core, d, online=None):
             circ = Ellipse(texture=tex, size=(d, d), pos=root.pos)
         else:
             circ = Ellipse(size=(d, d), pos=root.pos)
+    if tex is not None and getattr(core, "anim_available", False):
+        try:
+            core.anim_delay = 0.08
+
+            def _on_av_tex(_c, *a):
+                circ.texture = _c.texture
+            core.bind(on_texture=_on_av_tex)
+        except Exception:
+            pass
         dot = None
         if online is not None:
             Color(*(ONLINE_DOT if online else OFFLINE_DOT))
@@ -711,6 +723,63 @@ def _avatar_square_jpeg(path, size=256, quality=85):
         raise RuntimeError("для этого формата нужен Pillow")
     with open(path, "rb") as f:
         return f.read()
+
+
+AVATAR_GIF_MAX = 110000   # v3.5.56: my_prof_payload режет av >120 КБ — держим запас
+
+
+def _avatar_gif(path, size=256):
+    """v3.5.56: анимированный квадратный GIF для аватара.
+    Центр-кроп каждого кадра, количество кадров ограничено; размер гоним вниз
+    (256 -> 96 px, меньше кадров), пока не влезем в лимит синхронизации профиля.
+    Возвращает bytes GIF (Pillow обязателен)."""
+    import PIL.Image as PILImage
+    try:
+        from PIL import ImageSequence
+    except Exception:
+        ImageSequence = None
+    im = PILImage.open(path)
+    frames = []
+    if ImageSequence is not None:
+        for fr in ImageSequence.Iterator(im):
+            frames.append(fr.convert("RGB"))
+            if len(frames) >= 32:
+                break
+    else:
+        # без ImageSequence — seek по индексам кадров
+        i = 0
+        while True:
+            try:
+                im.seek(i)
+            except EOFError:
+                break
+            frames.append(im.convert("RGB"))
+            i += 1
+            if i >= 32:
+                break
+    if not frames:
+        raise RuntimeError("пустой GIF")
+    # длительность кадров из исходника (мс), по умолчанию 100
+    try:
+        dur = int(im.info.get("duration") or 100)
+    except Exception:
+        dur = 100
+    dur = max(20, min(dur, 500))
+    for _sz, _maxf in ((256, 32), (192, 24), (144, 16), (112, 12), (96, 8)):
+        out = []
+        for fr in frames[:_maxf]:
+            fw, fh = fr.size
+            s2 = min(fw, fh)
+            out.append(fr.crop(((fw - s2) // 2, (fh - s2) // 2,
+                                (fw + s2) // 2, (fh + s2) // 2))
+                       .resize((_sz, _sz)))
+        buf = io.BytesIO()
+        out[0].save(buf, format="GIF", save_all=True,
+                    append_images=out[1:], loop=0, duration=dur,
+                    optimize=True)
+        if buf.tell() <= AVATAR_GIF_MAX or _sz == 96:
+            return buf.getvalue()
+    raise RuntimeError("GIF не влезает в лимит")
 
 
 def card_bg(w, radius=(14,), color=None):

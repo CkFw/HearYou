@@ -16,7 +16,7 @@ import struct
 import sys
 import threading
 import time
-VERSION = "3.5.55"
+VERSION = "3.5.56"
 
 PROTO = "hearyou/v1"
 NICK_RE = re.compile(r"^[a-z0-9_-]{3,20}$")
@@ -108,6 +108,9 @@ CONFIG_PATH = os.path.join(DATA_HOME, "hearyou.json")
 PEERS_PATH = os.path.join(DATA_HOME, "hearyou_peers.json")
 SECRET_PATH = os.path.join(DATA_HOME, "hearyou_secret.bin")
 AVATAR_PATH = os.path.join(DATA_HOME, "hearyou_avatar.jpg")
+# v3.5.56: plaintext-кэш GIF-аватара рядом с данными — Kivy крутит анимацию
+# только из реального файла (BytesIO для GIF-лоадера не работает)
+AVATAR_GIF_PATH = os.path.join(DATA_HOME, "hearyou_avatar_anim.gif")
 HISTORY_PATH = os.path.join(DATA_HOME, "hearyou_history.json")
 HISTORY_DIR = os.path.join(DATA_HOME, "hearyou_history")
 HISTORY_DB = os.path.join(DATA_HOME, "hearyou_history.db")   # v3.5.5
