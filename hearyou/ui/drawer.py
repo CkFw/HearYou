@@ -24,8 +24,8 @@ import traceback
 from hearyou.audio import is_phone
 from hearyou.common import (ACCENT_BTN, AVATAR_GIF_PATH, AVATAR_PATH, CONFIG_PATH,
                             DATA_HOME, HIST_PAGE, MUTED, OK, PEERS_PATH, VERSION,
-                            esc, load_json, load_store, read_enc_file, save_json,
-                            write_enc_file)
+                            debug_log, esc, load_json, load_store, read_enc_file,
+                            save_json, write_enc_file)
 from hearyou.design import (AV_COLORS, BG, FIELD, GRAY_BTN, ROW, ROW_ACTIVE,
                             RoundButton, SURFACE, TXT, TXT_MUTED,
                             _avatar_gif, _avatar_square_jpeg, avatar_label,
@@ -33,6 +33,11 @@ from hearyou.design import (AV_COLORS, BG, FIELD, GRAY_BTN, ROW, ROW_ACTIVE,
                             nick_color, photo_avatar, status_label,
                             styled_button, styled_input)
 class DrawerMixin:
+    def _avlog(self, msg):
+        """v3.5.58: пошаговый журнал аватарки (hearyou_avatar_log.txt) — по нему
+        видно, на каком шаге зависло/упало, если такое повторится."""
+        debug_log("hearyou_avatar_log.txt", msg)
+
     def _build_sidebar(self, root, phone):
         """v2.9.0: панель чатов. ПК — всегда видна слева (280dp),
         телефон — отдельный экран на всю ширину."""
@@ -206,6 +211,7 @@ class DrawerMixin:
     # ------------------ v3.1.0: фото-аватар (выбор файла, применение, кэш)
     def _load_my_avatar(self):
         self._my_avatar = None
+        self._avlog("старт: загрузка аватарки")
         try:
             cfg = load_json(CONFIG_PATH, {})
             if cfg.get("avatar_photo") and os.path.isfile(AVATAR_PATH):
@@ -252,6 +258,7 @@ class DrawerMixin:
                         self._my_avatar = CoreImage(
                             io.BytesIO(data), ext="jpg", nocache=True)
                     else:
+                        self._avlog("старт: JPEG-аватарка битая — сбрасываю")
                         try:
                             os.remove(AVATAR_PATH)
                         except Exception:
@@ -423,6 +430,7 @@ class DrawerMixin:
         """v3.5.57: системный проводник Android (SAF, ACTION_OPEN_DOCUMENT).
         На всех версиях Android, без разрешений (доступ даёт сам выборщик).
         GIF тоже приходит — mime image/* включает image/gif."""
+        self._avlog("saf: открываю системный проводник")
         try:
             from hearyou.audio import _jni
             autoclass, ja = _jni()
@@ -456,8 +464,10 @@ class DrawerMixin:
             except Exception:
                 pass
             if res_code != -1 or data is None:
+                self._avlog("saf: фото не выбрано (код %s)" % res_code)
                 self.set_conn("Фото не выбрано", "warn")
                 return
+            self._avlog("saf: фото выбрано, копирую")
             self.set_conn("Копирую фото…", "")
             threading.Thread(target=self._avatar_saf_worker,
                              args=(autoclass, activity, data.getData()),
@@ -479,6 +489,7 @@ class DrawerMixin:
         (FileChannel.transferFrom, как у кнопки «Файл» в v3.5.51: переливание
         байтов через pyjnius давало битые копии на части прошивок). Потом —
         обычная обработка аватарки из готового файла."""
+        self._avlog("saf: воркер копии стартовал")
         try:
             resolver = activity.getContentResolver()
             name = None
@@ -554,6 +565,8 @@ class DrawerMixin:
                         raise
                     time.sleep(0.05)
             size = os.path.getsize(out_path)
+            self._avlog("saf: копия готова %s (%d байт, ожидалось %s)"
+                        % (out_path, size, src_size))
             if src_size >= 0 and size != src_size:
                 _copy_java()
                 size = os.path.getsize(out_path)
@@ -573,6 +586,7 @@ class DrawerMixin:
                 os.rename(os.path.join(out_dir, "pick"), out_path)
         except Exception as e:
             traceback.print_exc()
+            self._avlog("saf: ОШИБКА копии: " + repr(e)[:200])
             Clock.schedule_once(
                 lambda dt, m="Фото не скопировалось: " + str(e)[:60]:
                     self.set_conn(m, "bad"))
@@ -591,12 +605,14 @@ class DrawerMixin:
         # v3.5.57: конвертация (Pillow) ушла в фоновый поток — большое фото на
         # UI-потоке подвешивало приложение (на телефоне выглядело как «зависло»)
         self.set_conn("Обрабатываю фото…", "")
+        self._avlog("конвертация: передано в фон " + str(path))
         threading.Thread(target=self._avatar_convert_worker,
                          args=(str(path),),
                          name="hy-avatar-conv", daemon=True).start()
 
     def _avatar_convert_worker(self, path):
         try:
+            self._avlog("конвертация: началась")
             # v3.5.56: .gif — анимированный квадратный GIF (Pillow), остальное —
             # как раньше, квадратный JPEG
             is_gif = path.lower().endswith(".gif")
@@ -606,14 +622,17 @@ class DrawerMixin:
                 data = _avatar_square_jpeg(path)
         except Exception:
             traceback.print_exc()
+            self._avlog("конвертация: ОШИБКА (см. hearyou_error.txt)")
             Clock.schedule_once(
                 lambda dt: self.set_conn("Не удалось открыть фото", "bad"), 0)
             return
+        self._avlog("конвертация: готово, %d байт (gif=%s)" % (len(data), is_gif))
         Clock.schedule_once(
             lambda dt: self._avatar_apply(path, is_gif, data), 0)
 
     def _avatar_apply(self, path, is_gif, data):
         try:
+            self._avlog("применение: пишу enc-файл")
             write_enc_file(AVATAR_PATH, data)
             cfg = load_json(CONFIG_PATH, {})
             cfg["avatar_photo"] = True
@@ -628,20 +647,30 @@ class DrawerMixin:
                 # через prof-синхронизацию (av) и делает свой такой же кэш.
                 with open(AVATAR_GIF_PATH, "wb") as f:
                     f.write(data)
+                self._avlog("применение: gif-кэш записан")
                 self._my_avatar = CoreImage(AVATAR_GIF_PATH, nocache=True)
             else:
                 self._my_avatar = CoreImage(
                     io.BytesIO(read_enc_file(AVATAR_PATH)),
                     ext="jpg", nocache=True)
+            self._avlog("применение: CoreImage готов")
             self.close_modal()
             self._apply_my_avatar_widgets()
+            self._avlog("применение: виджеты обновлены")
             self.set_conn("Фото установлено", "ok")
-            try:
-                self.backend.push_my_prof()
-            except Exception:
-                pass
+            # v3.5.58: отправка профиля пиром ушла из UI-потока в фон — сетевая
+            # операция на UI-потоке могла подвешивать приложение
+            def _push_bg():
+                try:
+                    self.backend.push_my_prof()
+                except Exception:
+                    pass
+            threading.Thread(target=_push_bg,
+                             name="hy-prof-push", daemon=True).start()
+            self._avlog("применение: готово")
         except Exception:
             traceback.print_exc()
+            self._avlog("применение: ОШИБКА (см. hearyou_error.txt)")
             self.set_conn("Не удалось открыть фото", "bad")
 
     def _clear_avatar_photo(self):

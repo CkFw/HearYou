@@ -16,7 +16,7 @@ import struct
 import sys
 import threading
 import time
-VERSION = "3.5.57"
+VERSION = "3.5.58"
 
 PROTO = "hearyou/v1"
 NICK_RE = re.compile(r"^[a-z0-9_-]{3,20}$")
@@ -105,6 +105,10 @@ _migrate_legacy_data()
 
 HOME = DATA_HOME
 CONFIG_PATH = os.path.join(DATA_HOME, "hearyou.json")
+# v3.5.58: сторож запуска — файл-флаг «приложение сейчас запускается». Если при
+# старте флаг ещё стоит, значит прошлый запуск упал/завис — следующий старт
+# идёт в аварийном режиме (битая аватарка сбрасывается, приложение открывается)
+BOOT_STATE_PATH = os.path.join(DATA_HOME, "boot_state.json")
 PEERS_PATH = os.path.join(DATA_HOME, "hearyou_peers.json")
 SECRET_PATH = os.path.join(DATA_HOME, "hearyou_secret.bin")
 AVATAR_PATH = os.path.join(DATA_HOME, "hearyou_avatar.jpg")
@@ -249,6 +253,41 @@ ACCENT_BTN = (0.4863, 0.4196, 0.9412, 1)  # #7C6BF0 primary — общий с д
 
 
 # ---------------------------------------------------------------- утилиты
+
+def boot_state_read():
+    """v3.5.58: читать сторожевой флаг запуска (обычный json, не шифрованный)."""
+    try:
+        with open(BOOT_STATE_PATH, "r", encoding="utf-8") as f:
+            return json.load(f) or {}
+    except Exception:
+        return {}
+
+
+def boot_state_write(state):
+    """v3.5.58: записать сторожевой флаг запуска."""
+    try:
+        with open(BOOT_STATE_PATH, "w", encoding="utf-8") as f:
+            json.dump(state, f)
+    except Exception:
+        pass
+
+
+def debug_log(fname, msg):
+    """v3.5.58: строка с временем в журнал в DATA_HOME (для разбора падений).
+    Файл не растёт бесконечно — больше 64 КБ начинается заново."""
+    try:
+        p = os.path.join(DATA_HOME, fname)
+        try:
+            if os.path.isfile(p) and os.path.getsize(p) > 65536:
+                os.remove(p)
+        except Exception:
+            pass
+        from time import strftime
+        with open(p, "a", encoding="utf-8") as f:
+            f.write(strftime("[%H:%M:%S] ") + str(msg).rstrip() + "\n")
+    except Exception:
+        pass
+
 
 def load_json(path, default):
     try:

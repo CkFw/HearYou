@@ -14,7 +14,11 @@ import traceback
 from hearyou.compat import _SOUND_OK, _TRAY_OK, pystray, winsound
 from hearyou.audio import _SDAudio, is_phone
 from hearyou.backend import Backend
-from hearyou.common import CONFIG_PATH, DATA_HOME, NICK_RE, VERSION, _RESOURCE_DIR, _SCRIPT_DIR, _bg_notify_cancel, _bg_notify_start, ensure_file_dir, load_json
+from hearyou.common import (AVATAR_GIF_PATH, AVATAR_PATH, CONFIG_PATH,
+                            DATA_HOME, NICK_RE, VERSION, _RESOURCE_DIR,
+                            _SCRIPT_DIR, _bg_notify_cancel, _bg_notify_start,
+                            boot_state_read, boot_state_write, debug_log,
+                            ensure_file_dir, load_json, save_json)
 from hearyou.design import BG, _apply_theme
 from hearyou.ui.actions import ComposeMixin
 from hearyou.ui.call_ui import CallUiMixin
@@ -33,6 +37,66 @@ class HearyouApp(RegScreenMixin, ChatScreenMixin, DrawerMixin, ChatViewMixin,
             self.title = "HEARYOU v" + VERSION
         except Exception:
             pass
+        # v3.5.58: СТОРОЖ ЗАПУСКА. Ставим флаг «запускаюсь»; снимаем его через 12 с
+        # после успешного старта (а также в on_pause/on_stop). Если при следующем
+        # старте флаг ещё стоит — прошлый запуск упал или завис: тогда аварийный
+        # режим — битая аватарка (частый виновник) сбрасывается, приложение
+        # ГАРАНТИРОВАННО открывается.
+        self._safe_boot = False
+        try:
+            st = boot_state_read()
+            if st.get("booting"):
+                crashes = int(st.get("crashes") or 0) + 1
+                boot_state_write({"booting": True, "crashes": crashes})
+                self._safe_boot = True
+                debug_log("hearyou_error.txt",
+                          "аварийный запуск: прошлый запуск упал (крах №%d) — "
+                          "сбрасываю аватарку" % crashes)
+                for p in (AVATAR_PATH, AVATAR_GIF_PATH):
+                    try:
+                        os.remove(p)
+                    except Exception:
+                        pass
+                try:
+                    cfg = load_json(CONFIG_PATH, {})
+                    cfg["avatar_photo"] = False
+                    cfg["avatar_gif"] = False
+                    save_json(CONFIG_PATH, cfg)
+                except Exception:
+                    pass
+            else:
+                boot_state_write({"booting": True, "crashes": 0})
+        except Exception:
+            traceback.print_exc()
+        # v3.5.58: исключения в колбэках Kivy больше не убивают приложение —
+        # пишем traceback в журнал и продолжаем работать
+        try:
+            from kivy.base import ExceptionManager
+
+            def _hy_kivy_exc(exc):
+                debug_log("hearyou_error.txt",
+                          "Kivy callback: " + repr(exc) + "\n"
+                          + traceback.format_exc())
+                return True
+            ExceptionManager.add_handler(_hy_kivy_exc)
+        except Exception:
+            pass
+        try:
+            import threading as _th
+
+            def _hy_thread_exc(a):
+                try:
+                    nm = a.thread.name if a.thread is not None else "?"
+                except Exception:
+                    nm = "?"
+                debug_log("hearyou_error.txt",
+                          "Поток " + nm + ": "
+                          + "".join(traceback.format_exception(
+                              a.exc_type, a.exc_value, a.exc_traceback)))
+            _th.excepthook = _hy_thread_exc
+        except Exception:
+            pass
+        Clock.schedule_once(self._boot_ok, 12)
         Window.clearcolor = BG
         try:
             Window.softinput_mode = "below_target"
@@ -90,7 +154,11 @@ class HearyouApp(RegScreenMixin, ChatScreenMixin, DrawerMixin, ChatViewMixin,
 
         # v3.1.0: своё фото-аватар из кэша
         try:
-            self._load_my_avatar()
+            if self._safe_boot:
+                # v3.5.58: аварийный запуск — аватарку вообще не трогаем
+                self._my_avatar = None
+            else:
+                self._load_my_avatar()
         except Exception:
             self._my_avatar = None
         self.my_id = ""
@@ -239,7 +307,33 @@ class HearyouApp(RegScreenMixin, ChatScreenMixin, DrawerMixin, ChatViewMixin,
             return True
         return False
 
+    def _boot_ok(self, dt):
+        """v3.5.58: приложение 12 секунд прожило — считаем запуск удачным."""
+        try:
+            boot_state_write({"booting": False, "crashes": 0})
+        except Exception:
+            pass
+        if getattr(self, "_safe_boot", False):
+            try:
+                self.set_conn("Аварийный запуск: аватарка сброшена — поставь "
+                              "заново", "warn")
+            except Exception:
+                pass
+
+    def on_pause(self):
+        # v3.5.58: ушли в фон — для сторожа запуска это чистое завершение сессии
+        # (если Android прибьёт нас в фоне, это не должно считаться крахом)
+        try:
+            boot_state_write({"booting": False, "crashes": 0})
+        except Exception:
+            pass
+        return True
+
     def on_stop(self):
+        try:
+            boot_state_write({"booting": False, "crashes": 0})
+        except Exception:
+            pass
         self._tray_stop()
         # v3.5.32: убрать фоновое уведомление Android при выходе
         try:
