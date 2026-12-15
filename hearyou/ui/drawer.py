@@ -17,10 +17,19 @@ from kivy.uix.widget import Widget
 import base64
 import io
 import os
+from hashlib import md5
 import traceback
 from hearyou.audio import is_phone
-from hearyou.common import ACCENT_BTN, AVATAR_PATH, CONFIG_PATH, HIST_PAGE, MUTED, OK, PEERS_PATH, VERSION, esc, load_json, load_store, read_enc_file, save_json, write_enc_file
-from hearyou.design import AV_COLORS, BG, FIELD, GRAY_BTN, ROW, ROW_ACTIVE, RoundButton, SURFACE, TXT, TXT_MUTED, _avatar_square_jpeg, avatar_label, card_bg, divider, hint_label, icon_button, nick_color, photo_avatar, status_label, styled_button, styled_input
+from hearyou.common import (ACCENT_BTN, AVATAR_GIF_PATH, AVATAR_PATH, CONFIG_PATH,
+                            DATA_HOME, HIST_PAGE, MUTED, OK, PEERS_PATH, VERSION,
+                            esc, load_json, load_store, read_enc_file, save_json,
+                            write_enc_file)
+from hearyou.design import (AV_COLORS, BG, FIELD, GRAY_BTN, ROW, ROW_ACTIVE,
+                            RoundButton, SURFACE, TXT, TXT_MUTED,
+                            _avatar_gif, _avatar_square_jpeg, avatar_label,
+                            card_bg, divider, hint_label, icon_button,
+                            nick_color, photo_avatar, status_label,
+                            styled_button, styled_input)
 class DrawerMixin:
     def _build_sidebar(self, root, phone):
         """v2.9.0: панель чатов. ПК — всегда видна слева (280dp),
@@ -199,9 +208,14 @@ class DrawerMixin:
             cfg = load_json(CONFIG_PATH, {})
             if cfg.get("avatar_photo") and os.path.isfile(AVATAR_PATH):
                 # v3.1.9: через BytesIO — без кэша текстур по имени файла
-                self._my_avatar = CoreImage(
-                    io.BytesIO(read_enc_file(AVATAR_PATH)),
-                    ext="jpg", nocache=True)
+                # v3.5.56: GIF-аватар грузим из реального файла — Kivy крутит
+                # анимацию GIF только из файла (BytesIO не анимируется)
+                if cfg.get("avatar_gif") and os.path.isfile(AVATAR_GIF_PATH):
+                    self._my_avatar = CoreImage(AVATAR_GIF_PATH, nocache=True)
+                else:
+                    self._my_avatar = CoreImage(
+                        io.BytesIO(read_enc_file(AVATAR_PATH)),
+                        ext="jpg", nocache=True)
         except Exception:
             self._my_avatar = None
 
@@ -264,9 +278,24 @@ class DrawerMixin:
             self._drawer_av = new
 
     def _open_avatar_picker(self):
-        """Выбор файла фото (ПК: домашняя папка/Pictures; Android: DCIM и т.п.)."""
+        """Выбор файла фото (ПК: домашняя папка/Pictures; Android: DCIM и т.п.).
+        v3.5.56: на ПК сначала НАТИВНЫЙ проводник ОС (тот же механизм, что у
+        «Файл» — Windows-диалог в worker-потоке / zenity); Kivy-выборщик остаётся
+        запасным вариантом, если системного диалога нет."""
         if self.modal_open:
             return
+        try:
+            from kivy.utils import platform as _plat
+        except Exception:
+            _plat = ""
+        if _plat != "android":
+            native = self._native_pick_file(
+                title="Выбрать фото или GIF для профиля", imgfilter=True)
+            if native == "__cancel__":
+                return
+            if native:
+                self._set_avatar_photo(native)
+                return
         start = os.path.expanduser("~")
         for cand in (os.path.expanduser("~/Pictures"),
                      "/storage/emulated/0/DCIM/Camera",
@@ -285,7 +314,7 @@ class DrawerMixin:
         fc = FileChooserListView(path=start, size_hint=(1, None),
                                  height=dp(300),
                                  filters=["*.jpg", "*.jpeg", "*.png",
-                                          "*.webp", "*.bmp"])
+                                          "*.gif", "*.webp", "*.bmp"])
         # v3.1.3: навигация — «вверх», «домой» и выбор диска (ПК) / быстрые
         # папки (Android). Без неё из домашней папки не добраться до других
         # дисков, а подняться выше стартовой папки вообще невозможно.
@@ -346,17 +375,32 @@ class DrawerMixin:
 
     def _set_avatar_photo(self, path):
         try:
-            data = _avatar_square_jpeg(path)
+            # v3.5.56: .gif — анимированный квадратный GIF (Pillow), остальное —
+            # как раньше, квадратный JPEG
+            is_gif = str(path).lower().endswith(".gif")
+            if is_gif:
+                data = _avatar_gif(path)
+            else:
+                data = _avatar_square_jpeg(path)
             write_enc_file(AVATAR_PATH, data)
             cfg = load_json(CONFIG_PATH, {})
             cfg["avatar_photo"] = True
+            cfg["avatar_gif"] = bool(is_gif)
             save_json(CONFIG_PATH, cfg)
             # v3.1.9: Kivy кэширует текстуры по имени файла — новый файл под
             # тем же путём (hearyou_avatar.jpg) возвращал СТАРУЮ картинку до
             # перезапуска. Строим CoreImage из байтов в памяти (nocache).
-            self._my_avatar = CoreImage(
-                io.BytesIO(read_enc_file(AVATAR_PATH)),
-                ext="jpg", nocache=True)
+            if is_gif:
+                # v3.5.56: GIF-анимация живёт в plaintext-кэше — Kivy крутит
+                # кадры только из реального файла. Пир получает те же байты
+                # через prof-синхронизацию (av) и делает свой такой же кэш.
+                with open(AVATAR_GIF_PATH, "wb") as f:
+                    f.write(data)
+                self._my_avatar = CoreImage(AVATAR_GIF_PATH, nocache=True)
+            else:
+                self._my_avatar = CoreImage(
+                    io.BytesIO(read_enc_file(AVATAR_PATH)),
+                    ext="jpg", nocache=True)
             self.close_modal()
             self._apply_my_avatar_widgets()
             self.set_conn("Фото установлено", "ok")
@@ -372,8 +416,15 @@ class DrawerMixin:
         try:
             if os.path.isfile(AVATAR_PATH):
                 os.remove(AVATAR_PATH)
+            # v3.5.56: убрать и GIF-кэш, чтобы не остался от старого аватара
+            try:
+                if os.path.isfile(AVATAR_GIF_PATH):
+                    os.remove(AVATAR_GIF_PATH)
+            except Exception:
+                pass
             cfg = load_json(CONFIG_PATH, {})
             cfg["avatar_photo"] = False
+            cfg["avatar_gif"] = False
             save_json(CONFIG_PATH, cfg)
             self._my_avatar = None
             self._apply_my_avatar_widgets()
@@ -398,9 +449,28 @@ class DrawerMixin:
         if not b64:
             return None
         try:
-            core = CoreImage(io.BytesIO(base64.b64decode(b64)), ext="jpg")
+            raw = base64.b64decode(b64)
         except Exception:
-            core = None
+            cache[nick] = None
+            return None
+        if raw[:4] == b"GIF8":
+            # v3.5.56: GIF-аватар пира — plaintext-кэш-файл, CoreImage из файла
+            # умеет анимацию (photo_avatar подпишется на on_texture)
+            try:
+                p = os.path.join(DATA_HOME, "av_peer_"
+                                 + md5(nick.encode("utf-8")).hexdigest()[:10]
+                                 + ".gif")
+                if not os.path.isfile(p):
+                    with open(p, "wb") as f:
+                        f.write(raw)
+                core = CoreImage(p, nocache=True)
+            except Exception:
+                core = None
+        else:
+            try:
+                core = CoreImage(io.BytesIO(raw), ext="jpg")
+            except Exception:
+                core = None
         cache[nick] = core
         return core
 
