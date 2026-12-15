@@ -8,6 +8,14 @@ Pydroid 3: открой этот файл и нажми ▶.
 import os
 import traceback
 
+# v3.5.59: хлебные крошки — сам факт запуска процесса в журнал (помогает
+# отличить «не дошло до Python» от «упало в Kivy»)
+try:
+    from hearyou.common import VERSION as _V, debug_log as _dlog
+    _dlog("hearyou_error.txt", "=== процесс запущен, v" + _V + " ===")
+except Exception:
+    pass
+
 
 def _android_request_permissions():
     # v3.5.39: Android 6.0+ — опасные разрешения запрашиваются в рантайме.

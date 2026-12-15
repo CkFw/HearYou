@@ -22,10 +22,11 @@ import time
 from hashlib import md5
 import traceback
 from hearyou.audio import is_phone
-from hearyou.common import (ACCENT_BTN, AVATAR_GIF_PATH, AVATAR_PATH, CONFIG_PATH,
-                            DATA_HOME, HIST_PAGE, MUTED, OK, PEERS_PATH, VERSION,
-                            debug_log, esc, load_json, load_store, read_enc_file,
-                            save_json, write_enc_file)
+from hearyou.common import (ACCENT_BTN, AVATAR_GIF_PATH, AVATAR_PATH,
+                            AVATAR_TEX_PATH, CONFIG_PATH, DATA_HOME, HIST_PAGE,
+                            MUTED, OK, PEERS_PATH, VERSION, debug_log, esc,
+                            load_json, load_store, read_enc_file, save_json,
+                            write_enc_file)
 from hearyou.design import (AV_COLORS, BG, FIELD, GRAY_BTN, ROW, ROW_ACTIVE,
                             RoundButton, SURFACE, TXT, TXT_MUTED,
                             _avatar_gif, _avatar_square_jpeg, avatar_label,
@@ -255,8 +256,16 @@ class DrawerMixin:
                     except Exception:
                         ok = False
                     if ok:
-                        self._my_avatar = CoreImage(
-                            io.BytesIO(data), ext="jpg", nocache=True)
+                        # v3.5.59: текстура строится из РЕАЛЬНОГО файла
+                        # (AVATAR_TEX_PATH), а не из BytesIO — на Android путь
+                        # через память при сбое ронял приложение нативно
+                        try:
+                            with open(AVATAR_TEX_PATH, "wb") as f:
+                                f.write(data)
+                            self._my_avatar = CoreImage(AVATAR_TEX_PATH,
+                                                        nocache=True)
+                        except Exception:
+                            self._my_avatar = None
                     else:
                         self._avlog("старт: JPEG-аватарка битая — сбрасываю")
                         try:
@@ -634,10 +643,6 @@ class DrawerMixin:
         try:
             self._avlog("применение: пишу enc-файл")
             write_enc_file(AVATAR_PATH, data)
-            cfg = load_json(CONFIG_PATH, {})
-            cfg["avatar_photo"] = True
-            cfg["avatar_gif"] = bool(is_gif)
-            save_json(CONFIG_PATH, cfg)
             # v3.1.9: Kivy кэширует текстуры по имени файла — новый файл под
             # тем же путём (hearyou_avatar.jpg) возвращал СТАРУЮ картинку до
             # перезапуска. Строим CoreImage из байтов в памяти (nocache).
@@ -650,13 +655,21 @@ class DrawerMixin:
                 self._avlog("применение: gif-кэш записан")
                 self._my_avatar = CoreImage(AVATAR_GIF_PATH, nocache=True)
             else:
-                self._my_avatar = CoreImage(
-                    io.BytesIO(read_enc_file(AVATAR_PATH)),
-                    ext="jpg", nocache=True)
+                # v3.5.59: текстура из файла, не из BytesIO (см. _load_my_avatar)
+                with open(AVATAR_TEX_PATH, "wb") as f:
+                    f.write(data)
+                self._my_avatar = CoreImage(AVATAR_TEX_PATH, nocache=True)
             self._avlog("применение: CoreImage готов")
             self.close_modal()
             self._apply_my_avatar_widgets()
             self._avlog("применение: виджеты обновлены")
+            # v3.5.59: cfg пишем ПОСЛЕДНИМ — если краш случился выше (CoreImage,
+            # виджеты), следующий старт не попытается грузить аватарку и цикл
+            # «упало — не открывается» рвётся сразу
+            cfg = load_json(CONFIG_PATH, {})
+            cfg["avatar_photo"] = True
+            cfg["avatar_gif"] = bool(is_gif)
+            save_json(CONFIG_PATH, cfg)
             self.set_conn("Фото установлено", "ok")
             # v3.5.58: отправка профиля пиром ушла из UI-потока в фон — сетевая
             # операция на UI-потоке могла подвешивать приложение
@@ -681,6 +694,12 @@ class DrawerMixin:
             try:
                 if os.path.isfile(AVATAR_GIF_PATH):
                     os.remove(AVATAR_GIF_PATH)
+            except Exception:
+                pass
+            # v3.5.59: убрать и tex-кэш JPEG
+            try:
+                if os.path.isfile(AVATAR_TEX_PATH):
+                    os.remove(AVATAR_TEX_PATH)
             except Exception:
                 pass
             cfg = load_json(CONFIG_PATH, {})
