@@ -21,7 +21,8 @@ from kivy.graphics import Rectangle
 from kivy.graphics import Rotate
 from kivy.graphics import RoundedRectangle
 from kivy.metrics import dp
-from kivy.properties import ListProperty
+from kivy.properties import ListProperty, ObjectProperty
+from kivy.event import EventDispatcher
 from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.button import Button
 from kivy.uix.floatlayout import FloatLayout
@@ -702,6 +703,69 @@ def photo_avatar(core, d, online=None):
             dot.pos = (i.x + d - dd * 0.82, i.y - dd * 0.18)
     root.bind(pos=_sync, size=_sync)
     return root
+
+
+class AnimatedAvatar(EventDispatcher):
+    """v3.5.66: анимированный GIF-аватар БЕЗ системного декодера (SDL_image).
+    Pillow декодирует кадры в RGBA-байты, каждый кадр — Texture.blit_buffer,
+    прокрутка кадров — Clock. Это заменяет CoreImage(AVATAR_GIF_PATH), который
+    декодировал GIF нативно и при применении, и на КАЖДОМ запуске на старте —
+    единственный оставшийся нативный декодер на пути аватарки.
+    Интерфейс совместим с photo_avatar: .texture, .anim_available, .bind,
+    присваивание .anim_delay (игнорируется, темп берётся из GIF)."""
+    texture = ObjectProperty(None)
+    anim_available = True
+
+    def __init__(self, path, max_frames=16):
+        super(AnimatedAvatar, self).__init__()
+        import io as _io
+        from kivy.clock import Clock
+        from kivy.graphics.texture import Texture
+        import PIL.Image as _PImage
+        im = _PImage.open(path)
+        im.load()
+        try:
+            n = int(getattr(im, "n_frames", 1))
+        except Exception:
+            n = 1
+        n = max(1, min(n, max_frames))
+        frames = []
+        durs = []
+        for i in range(n):
+            try:
+                im.seek(i)
+            except EOFError:
+                break
+            fr = im.convert("RGBA")
+            tex = Texture.create(size=fr.size)
+            tex.blit_buffer(fr.tobytes(), colorfmt="rgba", bufferfmt="ubyte")
+            frames.append(tex)
+            try:
+                durs.append(int(im.info.get("duration") or 100))
+            except Exception:
+                durs.append(100)
+        if not frames:
+            raise RuntimeError("GIF без кадров")
+        self._frames = frames
+        self._i = 0
+        self.texture = frames[0]
+        dur = sum(durs) / float(len(durs)) / 1000.0
+        dur = max(0.05, min(dur, 0.5))
+        self._ev = Clock.schedule_interval(self._tick, dur)
+
+    def _tick(self, dt):
+        self._i = (self._i + 1) % len(self._frames)
+        self.texture = self._frames[self._i]
+
+    def stop(self):
+        try:
+            self._ev.cancel()
+        except Exception:
+            pass
+
+    def anim_delay(self, *_a):
+        # совместимость с CoreImage: темп задаётся GIF-файлом
+        pass
 
 
 def avatar_texture_from_jpeg(data):
