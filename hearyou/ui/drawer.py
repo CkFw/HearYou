@@ -256,14 +256,11 @@ class DrawerMixin:
                     except Exception:
                         ok = False
                     if ok:
-                        # v3.5.59: текстура строится из РЕАЛЬНОГО файла
-                        # (AVATAR_TEX_PATH), а не из BytesIO — на Android путь
-                        # через память при сбое ронял приложение нативно
+                        # v3.5.63: текстура из байтов в памяти — как в v1.0.0,
+                        # которая на телефоне работала; nocache от старого кэша
                         try:
-                            with open(AVATAR_TEX_PATH, "wb") as f:
-                                f.write(data)
-                            self._my_avatar = CoreImage(AVATAR_TEX_PATH,
-                                                        nocache=True)
+                            self._my_avatar = CoreImage(io.BytesIO(data),
+                                                        ext="jpg", nocache=True)
                         except Exception:
                             self._my_avatar = None
                     else:
@@ -695,20 +692,25 @@ class DrawerMixin:
             self.set_conn("Применяю фото…", "")
             self._avlog("применение: файлы готовы, UI отдельным тиком")
             Clock.schedule_once(
-                lambda dt: self._avatar_finish_ui(is_gif), 1.0)
+                lambda dt: self._avatar_finish_ui(is_gif, data), 1.0)
         except Exception:
             traceback.print_exc()
             self._avlog("применение: ОШИБКА (см. hearyou_error.txt)")
             self.set_conn("Не удалось открыть фото", "bad")
 
-    def _avatar_finish_ui(self, is_gif):
+    def _avatar_finish_ui(self, is_gif, data):
         """v3.5.60: UI-часть применения аватарки — отдельный тик, каждый шаг
         со своей страховкой. Падение любого шага больше не убивает файлы,
-        сохранённые в _avatar_apply, и не роняет приложение целиком."""
+        сохранённые в _avatar_apply, и не роняет приложение целиком.
+        v3.5.63: JPEG-текстура строится из байтов в памяти — ТОЧНО так, как в
+        v1.0.0, которая на телефоне работала (файл-путь из v3.5.59 вернули)."""
         try:
-            p = AVATAR_GIF_PATH if is_gif else AVATAR_TEX_PATH
-            self._avlog("применение: создаю текстуру")
-            self._my_avatar = CoreImage(p, nocache=True)
+            self._avlog("применение: создаю текстуру (BytesIO)")
+            if is_gif:
+                self._my_avatar = CoreImage(AVATAR_GIF_PATH, nocache=True)
+            else:
+                self._my_avatar = CoreImage(io.BytesIO(data), ext="jpg",
+                                            nocache=True)
             self._avlog("применение: CoreImage готов")
         except Exception:
             traceback.print_exc()
