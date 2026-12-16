@@ -478,9 +478,21 @@ class DrawerMixin:
             # Забираем только результат и перекидываем всю работу в Kivy-поток
             # с секундной отсрочкой: SDL в это время восстанавливает GL-поверхность.
             uri = data.getData() if (res_code == -1 and data is not None) else None
-            Clock.schedule_once(
-                lambda dt: self._avatar_saf_result(autoclass, activity, uri,
-                                                   res_code), 1.0)
+
+            # v3.5.62: даже Clock.schedule_once не зовём из UI-потока Android —
+            # у рабочей кнопки «Файл» Clock трогается только из фоновых потоков.
+            # Зеркалим ровно эту схему: тихий поток ждёт секунду и передаёт
+            # эстафету в Kivy-поток.
+            def _later(u=uri):
+                try:
+                    time.sleep(1.0)
+                except Exception:
+                    pass
+                Clock.schedule_once(
+                    lambda dt: self._avatar_saf_result(autoclass, activity, u,
+                                                       res_code), 0)
+            threading.Thread(target=_later,
+                             name="hy-avatar-saf-launch", daemon=True).start()
 
         _aact.bind(on_activity_result=_res)
         try:
@@ -642,9 +654,9 @@ class DrawerMixin:
             # как раньше, квадратный JPEG
             is_gif = path.lower().endswith(".gif")
             if is_gif:
-                data = _avatar_gif(path)
+                data = _avatar_gif(path, log=self._avlog)
             else:
-                data = _avatar_square_jpeg(path)
+                data = _avatar_square_jpeg(path, log=self._avlog)
         except Exception:
             traceback.print_exc()
             self._avlog("конвертация: ОШИБКА (см. hearyou_error.txt)")
