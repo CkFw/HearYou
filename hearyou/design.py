@@ -768,6 +768,94 @@ class AnimatedAvatar(EventDispatcher):
         pass
 
 
+ON_ANDROID = False   # v3.5.67: True внутри APK (переопределяется ниже)
+try:
+    from kivy.utils import platform as _KY_PLATFORM
+    ON_ANDROID = (_KY_PLATFORM == "android")
+except Exception:
+    _KY_PLATFORM = ""
+
+
+def avatar_convert_android(path, size=256, quality=85, log=None):
+    """v3.5.67: конвертация фото на телефоне РОДНЫМ Java-декодером
+    (BitmapFactory), ПОЛНОСТЬЮ БЕЗ Pillow. Сборка Pillow в APK стабильно
+    валила процесс нативно на телефоне владельца: мгновенная смерть сразу
+    после выбора любого фото/GIF, без логов и трейсбеков, ава не записывалась
+    (v3.5.56-v3.5.66). На ПК Pillow работает — там он и остался.
+    BitmapFactory.decodeFile + inSampleSize декодирует СРАЗУ уменьшенно
+    (аналог draft() у PIL, RAM — десятки КБ), поворот по EXIF, центр-кроп,
+    ресайз, JPEG. GIF декодируется в ПЕРВЫЙ кадр (анимация аватарки на
+    телефоне отключена — она тоже жила на PIL). Тот же Java-путь, что у
+    кружочков (audio.py), которые на телефоне работают. Возвращает bytes."""
+    def _l(m):
+        if log:
+            try:
+                log(m)
+            except Exception:
+                pass
+    from hearyou.audio import _jni
+    autoclass, _ja = _jni()
+    _l("java: pyjnius ок")
+    BitmapFactory = autoclass("android.graphics.BitmapFactory")
+    Bitmap = autoclass("android.graphics.Bitmap")
+    Matrix = autoclass("android.graphics.Matrix")
+    ByteArrayOutputStream = autoclass("java.io.ByteArrayOutputStream")
+    # поворот из EXIF (framework-класс, есть на любом Android)
+    rot = 0
+    try:
+        ExifInterface = autoclass("android.media.ExifInterface")
+        ori = ExifInterface(str(path)).getAttributeInt(
+            ExifInterface.TAG_ORIENTATION, 1)
+        rot = {3: 180, 6: 90, 8: 270}.get(int(ori), 0)
+    except Exception:
+        rot = 0
+    _l("java: exif-поворот %d" % rot)
+    # габариты бесплатно (без декодирования)
+    opts = BitmapFactory.Options()
+    opts.inJustDecodeBounds = True
+    BitmapFactory.decodeFile(str(path), opts)
+    w = int(opts.outWidth or 0)
+    h = int(opts.outHeight or 0)
+    if w <= 0 or h <= 0:
+        raise RuntimeError("не удалось прочитать фото (%s)" % str(path)[-60:])
+    sample = 1
+    while max(w, h) // sample > size * 2:
+        sample *= 2
+    _l("java: %dx%d, sample=%d" % (w, h, sample))
+    opts2 = BitmapFactory.Options()
+    opts2.inSampleSize = sample
+    bm = BitmapFactory.decodeFile(str(path), opts2)
+    if bm is None:
+        raise RuntimeError("декодер вернул пусто")
+    try:
+        bw = int(bm.getWidth())
+        bh = int(bm.getHeight())
+        if rot:
+            m = Matrix()
+            m.postRotate(rot)
+            rb = Bitmap.createBitmap(bm, 0, 0, bw, bh, m, True)
+            if rb is not None:
+                bm = rb
+                bw = int(bm.getWidth())
+                bh = int(bm.getHeight())
+        side = min(bw, bh)
+        sq = Bitmap.createBitmap(bm, (bw - side) // 2, (bh - side) // 2,
+                                 side, side)
+        out = Bitmap.createScaledBitmap(sq, size, size, True)
+        bos = ByteArrayOutputStream()
+        out.compress(Bitmap.CompressFormat.JPEG, quality, bos)
+        data = bytes(bos.toByteArray())
+        if not data:
+            raise RuntimeError("пустой JPEG")
+        _l("java: JPEG готов, %d байт" % len(data))
+        return data
+    finally:
+        try:
+            bm.recycle()
+        except Exception:
+            pass
+
+
 def avatar_texture_from_jpeg(data):
     """v3.5.65: текстура из JPEG-байтов МИМО системного декодера (SDL_image).
     PIL декодирует JPEG в RGBA-байты, Texture.create+blit_buffer грузит их в GL
@@ -775,6 +863,11 @@ def avatar_texture_from_jpeg(data):
     photo_avatar): анимации нет, bind не нужен. Если PIL/Texture упали — исключение,
     вызывающий сам решает, что делать."""
     import io as _io
+    if ON_ANDROID:
+        # v3.5.67: на телефоне БЕЗ Pillow — системный декодер из bytes, ТОТ САМЫЙ
+        # путь, который работал на телефоне в v1.0.0 и в v3.5.63
+        from kivy.core.image import Image as CoreImage
+        return CoreImage(_io.BytesIO(data), ext="jpg", nocache=True)
     from kivy.graphics.texture import Texture
     import PIL.Image as _PImage
     im = _PImage.open(_io.BytesIO(data))

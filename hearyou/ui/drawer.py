@@ -28,12 +28,12 @@ from hearyou.common import (ACCENT_BTN, AVATAR_GIF_PATH, AVATAR_PATH,
                             load_json, load_store, read_enc_file, save_json,
                             write_enc_file)
 from hearyou.design import (AV_COLORS, AnimatedAvatar, BG, FIELD, GRAY_BTN,
-                            ROW, ROW_ACTIVE, RoundButton, SURFACE, TXT,
-                            TXT_MUTED, _avatar_gif, _avatar_square_jpeg,
-                            avatar_label, avatar_texture_from_jpeg, card_bg,
-                            divider, hint_label, icon_button, nick_color,
-                            photo_avatar, status_label, styled_button,
-                            styled_input)
+                            ON_ANDROID, ROW, ROW_ACTIVE, RoundButton, SURFACE,
+                            TXT, TXT_MUTED, _avatar_gif, _avatar_square_jpeg,
+                            avatar_convert_android, avatar_label,
+                            avatar_texture_from_jpeg, card_bg, divider,
+                            hint_label, icon_button, nick_color, photo_avatar,
+                            status_label, styled_button, styled_input)
 class DrawerMixin:
     def _avlog(self, msg):
         """v3.5.58: пошаговый журнал аватарки (hearyou_avatar_log.txt) — по нему
@@ -220,7 +220,8 @@ class DrawerMixin:
                 # v3.1.9: через BytesIO — без кэша текстур по имени файла
                 # v3.5.56: GIF-аватар грузим из реального файла — Kivy крутит
                 # анимацию GIF только из файла (BytesIO не анимируется)
-                if cfg.get("avatar_gif") and os.path.isfile(AVATAR_GIF_PATH):
+                if (cfg.get("avatar_gif") and os.path.isfile(AVATAR_GIF_PATH)
+                        and not ON_ANDROID):   # v3.5.67: на телефоне без PIL-анимации
                     # v3.5.57: проверяем, что GIF-кэш валиден, прежде чем отдать
                     # его нативному загрузчику (битый файл ронял приложение)
                     try:
@@ -248,15 +249,20 @@ class DrawerMixin:
                     # загрузчик segfault'ом при запуске. Лечим: файл прочь, флаги
                     # в false, приложение стартует без аватарки.
                     ok = False
-                    try:
-                        from PIL import Image
-                        with Image.open(io.BytesIO(data)) as im:
-                            # v3.5.57: именно полная декодация (load), verify()
-                            # пропускает обрезанные JPEG
-                            im.load()
-                        ok = True
-                    except Exception:
-                        ok = False
+                    if ON_ANDROID:
+                        # v3.5.67: на телефоне БЕЗ Pillow — проверяем только
+                        # JPEG-сигнатуру; декодирует системный CoreImage ниже
+                        ok = data[:3] == b"\xff\xd8\xff"
+                    else:
+                        try:
+                            from PIL import Image
+                            with Image.open(io.BytesIO(data)) as im:
+                                # v3.5.57: именно полная декодация (load), verify()
+                                # пропускает обрезанные JPEG
+                                im.load()
+                            ok = True
+                        except Exception:
+                            ok = False
                     if ok:
                         # v3.5.65: текстура PIL'ом + Texture.blit_buffer, МИМО
                         # системного декодера SDL_image — тот самый нативный
@@ -656,7 +662,19 @@ class DrawerMixin:
             # v3.5.56: .gif — анимированный квадратный GIF (Pillow), остальное —
             # как раньше, квадратный JPEG
             is_gif = path.lower().endswith(".gif")
-            if is_gif:
+            if ON_ANDROID:
+                # v3.5.67: на телефоне конвертация РОДНЫМ Java-декодером,
+                # ПОЛНОСТЬЮ БЕЗ Pillow — сборка PIL в APK валила процесс нативно
+                # (мгновенный вылет при выборе любого фото/GIF в v3.5.56-3.5.66).
+                # Тот же Java-путь, что у кружочков, которые работают.
+                self._avlog("конвертация: Java-декодер (BitmapFactory), БЕЗ Pillow")
+                data = avatar_convert_android(path, log=self._avlog)
+                if is_gif:
+                    # GIF на телефоне -> статичный первый кадр (анимация жила на PIL)
+                    self._avlog("конвертация: GIF -> статичный первый кадр "
+                                "(анимация на телефоне отключена)")
+                    is_gif = False
+            elif is_gif:
                 data = _avatar_gif(path, log=self._avlog)
             else:
                 data = _avatar_square_jpeg(path, log=self._avlog)
@@ -808,12 +826,16 @@ class DrawerMixin:
                 if not os.path.isfile(p):
                     with open(p, "wb") as f:
                         f.write(raw)
-                from PIL import Image as _PI
-                with _PI.open(p) as _im:
-                    _im.load()
-                # v3.5.66: свой плеер кадров (PIL + Texture.blit_buffer) БЕЗ
-                # нативного декодера SDL_image, который падал нативно
-                core = AnimatedAvatar(p)
+                if ON_ANDROID:
+                    # v3.5.67: на телефоне БЕЗ Pillow — системный декодер,
+                    # статичный первый кадр
+                    core = CoreImage(p, nocache=True)
+                else:
+                    # v3.5.66: свой плеер кадров (PIL + Texture.blit_buffer)
+                    from PIL import Image as _PI
+                    with _PI.open(p) as _im:
+                        _im.load()
+                    core = AnimatedAvatar(p)
             except Exception:
                 core = None
         else:

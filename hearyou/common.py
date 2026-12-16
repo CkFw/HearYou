@@ -16,7 +16,7 @@ import struct
 import sys
 import threading
 import time
-VERSION = "3.5.66"
+VERSION = "3.5.67"
 
 PROTO = "hearyou/v1"
 NICK_RE = re.compile(r"^[a-z0-9_-]{3,20}$")
@@ -276,21 +276,41 @@ def boot_state_write(state):
         pass
 
 
+# v3.5.67: зеркальная копия логов в общей папке Download (там её видно любым
+# проводником и можно прислать, даже если приложение больше не запускается).
+# Только на Android; на Android 11+ запись может не пройти (scoped storage) —
+# тогда молча пропускаем.
+try:
+    from kivy.utils import platform as _KY_PLATFORM_COMMON
+except Exception:
+    _KY_PLATFORM_COMMON = ""
+_LOG_MIRROR_ON = (_KY_PLATFORM_COMMON == "android")
+LOG_MIRROR_DIR = "/storage/emulated/0/Download/hearyou_logs"
+
+
 def debug_log(fname, msg):
     """v3.5.58: строка с временем в журнал в DATA_HOME (для разбора падений).
-    Файл не растёт бесконечно — больше 64 КБ начинается заново."""
-    try:
-        p = os.path.join(DATA_HOME, fname)
+    Файл не растёт бесконечно — больше 64 КБ начинается заново.
+    v3.5.67: та же строка дублируется в Download/hearyou_logs (если доступна) —
+    раньше логи жили только в приватной папке приложения и были недостижимы,
+    когда приложение не запускалось."""
+    from time import strftime
+    _line = strftime("[%H:%M:%S] ") + str(msg).rstrip() + "\n"
+    _dirs = (DATA_HOME,) if not _LOG_MIRROR_ON else (DATA_HOME, LOG_MIRROR_DIR)
+    for d in _dirs:
         try:
-            if os.path.isfile(p) and os.path.getsize(p) > 65536:
-                os.remove(p)
+            p = os.path.join(d, fname)
+            try:
+                if os.path.isfile(p) and os.path.getsize(p) > 65536:
+                    os.remove(p)
+            except Exception:
+                pass
+            if d == LOG_MIRROR_DIR and not os.path.isdir(d):
+                os.makedirs(d)
+            with open(p, "a", encoding="utf-8") as f:
+                f.write(_line)
         except Exception:
             pass
-        from time import strftime
-        with open(p, "a", encoding="utf-8") as f:
-            f.write(strftime("[%H:%M:%S] ") + str(msg).rstrip() + "\n")
-    except Exception:
-        pass
 
 
 def load_json(path, default):
