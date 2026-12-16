@@ -16,6 +16,19 @@ try:
 except Exception:
     pass
 
+# v3.5.65: faulthandler — при НАТИВНОМ креше (SIGSEGV/SIGABRT внутри SDL, libjpeg,
+# GL-драйвера) Python try/except бессилен и в hearyou_error.txt не попадает НИЧЕГО.
+# faulthandler успевает записать стек ВСЕХ потоков в отдельный файл — по нему видно
+# точное место смерти даже для нативного креша. Включается максимально рано.
+try:
+    import faulthandler as _fh_mod
+    from hearyou.common import DATA_HOME as _DH
+    _fh_file = open(os.path.join(_DH, "hearyou_native.txt"), "a",
+                    encoding="utf-8", errors="replace")
+    _fh_mod.enable(_fh_file, all_threads=True)
+except Exception:
+    pass
+
 
 def _android_request_permissions():
     # v3.5.39: Android 6.0+ — опасные разрешения запрашиваются в рантайме.

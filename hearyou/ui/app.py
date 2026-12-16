@@ -320,9 +320,12 @@ class HearyouApp(RegScreenMixin, ChatScreenMixin, DrawerMixin, ChatViewMixin,
                 pass
 
     def _crash_report_text(self):
-        """v3.5.62: хвост журналов одним текстом — для экрана и для «Поделиться»."""
+        """v3.5.62: хвост журналов одним текстом — для экрана и для «Поделиться».
+        v3.5.65: добавлен hearyou_native.txt — стек потоков при НАТИВНОМ креше
+        (пишет faulthandler; без него нативный креш не оставляет следов)."""
         parts = []
-        for fname in ("hearyou_error.txt", "hearyou_avatar_log.txt"):
+        for fname in ("hearyou_native.txt", "hearyou_error.txt",
+                      "hearyou_avatar_log.txt"):
             try:
                 with open(os.path.join(DATA_HOME, fname), "r",
                           encoding="utf-8", errors="replace") as f:

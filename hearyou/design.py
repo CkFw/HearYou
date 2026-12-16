@@ -704,6 +704,29 @@ def photo_avatar(core, d, online=None):
     return root
 
 
+def avatar_texture_from_jpeg(data):
+    """v3.5.65: текстура из JPEG-байтов МИМО системного декодера (SDL_image).
+    PIL декодирует JPEG в RGBA-байты, Texture.create+blit_buffer грузит их в GL
+    напрямую. Возвращает объект-имитацию CoreImage с атрибутом .texture (для
+    photo_avatar): анимации нет, bind не нужен. Если PIL/Texture упали — исключение,
+    вызывающий сам решает, что делать."""
+    import io as _io
+    from kivy.graphics.texture import Texture
+    import PIL.Image as _PImage
+    im = _PImage.open(_io.BytesIO(data))
+    im.load()
+    im = im.convert("RGBA")
+    tex = Texture.create(size=im.size)
+    tex.blit_buffer(im.tobytes(), colorfmt="rgba", bufferfmt="ubyte")
+    class _StaticAv(object):
+        anim_available = False
+        def bind(self, *a, **k):
+            pass
+    sh = _StaticAv()
+    sh.texture = tex
+    return sh
+
+
 def _avatar_square_jpeg(path, size=256, quality=85, log=None):
     """v3.1.0: квадратный JPEG для аватара (центр-кроп). Без PIL — сырой файл.
     v3.5.59: Image.draft() — JPEG декодируется СРАЗУ в уменьшенном масштабе.
