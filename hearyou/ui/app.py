@@ -52,19 +52,11 @@ class HearyouApp(RegScreenMixin, ChatScreenMixin, DrawerMixin, ChatViewMixin,
                 self._safe_boot = True
                 debug_log("hearyou_error.txt",
                           "аварийный запуск: прошлый запуск упал (крах №%d) — "
-                          "сбрасываю аватарку" % crashes)
-                for p in (AVATAR_PATH, AVATAR_GIF_PATH, AVATAR_TEX_PATH):
-                    try:
-                        os.remove(p)
-                    except Exception:
-                        pass
-                try:
-                    cfg = load_json(CONFIG_PATH, {})
-                    cfg["avatar_photo"] = False
-                    cfg["avatar_gif"] = False
-                    save_json(CONFIG_PATH, cfg)
-                except Exception:
-                    pass
+                          "загрузку аватарки пропускаю" % crashes)
+                # v3.5.63: файлы аватарки больше НЕ стираем — если падение
+                # случилось ПОСЛЕ сохранения фото, данные валидны и просто
+                # подхватятся при следующем обычном запуске. Цикл «упало —
+                # не открывается» рвётся и без удаления: эту загрузку скипаем.
             else:
                 boot_state_write({"booting": True, "crashes": 0})
         except Exception:
@@ -98,6 +90,12 @@ class HearyouApp(RegScreenMixin, ChatScreenMixin, DrawerMixin, ChatViewMixin,
         except Exception:
             pass
         Clock.schedule_once(self._boot_ok, 12)
+        # v3.5.63: отчёт показываем СРАЗУ (через 1.5 с), а не после 12-секундного
+        # _boot_ok — раньше пользователь успевал снова выбрать фото и упасть,
+        # не увидев отчёт ни разу
+        if getattr(self, "_safe_boot", False):
+            Clock.schedule_once(
+                lambda dt: self._show_crash_report(), 1.5)
         Window.clearcolor = BG
         try:
             Window.softinput_mode = "below_target"
@@ -315,15 +313,11 @@ class HearyouApp(RegScreenMixin, ChatScreenMixin, DrawerMixin, ChatViewMixin,
         except Exception:
             pass
         if getattr(self, "_safe_boot", False):
+            # v3.5.63: отчёт уже показан при старте — тут только статус
             try:
-                self.set_conn("Аварийный запуск: аватарка сброшена — поставь "
-                              "заново", "warn")
+                self.set_conn("Аварийный запуск — скинь лог из отчёта", "warn")
             except Exception:
                 pass
-            try:
-                self._show_crash_report()
-            except Exception:
-                traceback.print_exc()
 
     def _crash_report_text(self):
         """v3.5.62: хвост журналов одним текстом — для экрана и для «Поделиться»."""
