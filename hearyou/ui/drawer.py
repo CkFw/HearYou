@@ -27,13 +27,13 @@ from hearyou.common import (ACCENT_BTN, AVATAR_GIF_PATH, AVATAR_PATH,
                             MUTED, OK, PEERS_PATH, VERSION, debug_log, esc,
                             load_json, load_store, read_enc_file, save_json,
                             write_enc_file)
-from hearyou.design import (AV_COLORS, BG, FIELD, GRAY_BTN, ROW, ROW_ACTIVE,
-                            RoundButton, SURFACE, TXT, TXT_MUTED,
-                            _avatar_gif, _avatar_square_jpeg, avatar_label,
-                            avatar_texture_from_jpeg,
-                            card_bg, divider, hint_label, icon_button,
-                            nick_color, photo_avatar, status_label,
-                            styled_button, styled_input)
+from hearyou.design import (AV_COLORS, AnimatedAvatar, BG, FIELD, GRAY_BTN,
+                            ROW, ROW_ACTIVE, RoundButton, SURFACE, TXT,
+                            TXT_MUTED, _avatar_gif, _avatar_square_jpeg,
+                            avatar_label, avatar_texture_from_jpeg, card_bg,
+                            divider, hint_label, icon_button, nick_color,
+                            photo_avatar, status_label, styled_button,
+                            styled_input)
 class DrawerMixin:
     def _avlog(self, msg):
         """v3.5.58: пошаговый журнал аватарки (hearyou_avatar_log.txt) — по нему
@@ -233,8 +233,9 @@ class DrawerMixin:
                             from PIL import Image
                             with Image.open(AVATAR_GIF_PATH) as im:
                                 im.load()
-                            self._my_avatar = CoreImage(AVATAR_GIF_PATH,
-                                                        nocache=True)
+                            # v3.5.66: свой плеер кадров (PIL + Texture), БЕЗ
+                            # нативного декодера SDL_image, который падал нативно
+                            self._my_avatar = AnimatedAvatar(AVATAR_GIF_PATH)
                         except Exception:
                             self._my_avatar = None
                             cfg["avatar_gif"] = False
@@ -711,11 +712,15 @@ class DrawerMixin:
         v1.0.0, которая на телефоне работала (файл-путь из v3.5.59 вернули).
         v3.5.65: JPEG-текстура строится PIL'ом + Texture.blit_buffer, МИМО
         системного декодера SDL_image — если крешел нативно он, теперь до него
-        дело не доходит; GIF остаётся на CoreImage (анимация)."""
+        дело не доходит. v3.5.66: GIF тоже больше НЕ на CoreImage — свой плеер
+        AnimatedAvatar (PIL-кадры + Texture), SDL_image на пути аватарки
+        не остаётся вообще нигде."""
         try:
             self._avlog("применение: создаю текстуру")
             if is_gif:
-                self._my_avatar = CoreImage(AVATAR_GIF_PATH, nocache=True)
+                # v3.5.66: свой плеер кадров (PIL + Texture.blit_buffer) вместо
+                # нативного декодера SDL_image (CoreImage), который падал нативно
+                self._my_avatar = AnimatedAvatar(AVATAR_GIF_PATH)
             else:
                 self._my_avatar = avatar_texture_from_jpeg(data)
             self._avlog("применение: текстура готова")
@@ -794,8 +799,8 @@ class DrawerMixin:
             cache[nick] = None
             return None
         if raw[:4] == b"GIF8":
-            # v3.5.56: GIF-аватар пира — plaintext-кэш-файл, CoreImage из файла
-            # умеет анимацию (photo_avatar подпишется на on_texture)
+            # v3.5.66: GIF-аватар пира — plaintext-кэш-файл + свой плеер кадров
+            # (photo_avatar подпишется на on_texture)
             try:
                 p = os.path.join(DATA_HOME, "av_peer_"
                                  + md5(nick.encode("utf-8")).hexdigest()[:10]
@@ -803,12 +808,19 @@ class DrawerMixin:
                 if not os.path.isfile(p):
                     with open(p, "wb") as f:
                         f.write(raw)
-                core = CoreImage(p, nocache=True)
+                from PIL import Image as _PI
+                with _PI.open(p) as _im:
+                    _im.load()
+                # v3.5.66: свой плеер кадров (PIL + Texture.blit_buffer) БЕЗ
+                # нативного декодера SDL_image, который падал нативно
+                core = AnimatedAvatar(p)
             except Exception:
                 core = None
         else:
             try:
-                core = CoreImage(io.BytesIO(raw), ext="jpg")
+                # v3.5.66: и JPEG пира через PIL + Texture.blit_buffer — МИМО
+                # системного декодера SDL_image
+                core = avatar_texture_from_jpeg(raw)
             except Exception:
                 core = None
         cache[nick] = core
