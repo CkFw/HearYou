@@ -482,18 +482,6 @@ class DrawerMixin:
                 lambda dt: self._avatar_saf_result(autoclass, activity, uri,
                                                    res_code), 1.0)
 
-    def _avatar_saf_result(self, autoclass, activity, uri, res_code):
-        """v3.5.60: продолжение SAF-выбора — уже в Kivy-потоке (см. _res)."""
-        if uri is None:
-            self._avlog("saf: фото не выбрано (код %s)" % res_code)
-            self.set_conn("Фото не выбрано", "warn")
-            return
-        self._avlog("saf: фото выбрано, копирую")
-        self.set_conn("Копирую фото…", "")
-        threading.Thread(target=self._avatar_saf_worker,
-                         args=(autoclass, activity, uri),
-                         name="hy-avatar-saf", daemon=True).start()
-
         _aact.bind(on_activity_result=_res)
         try:
             activity.startActivityForResult(it, 4245)
@@ -504,6 +492,20 @@ class DrawerMixin:
             except Exception:
                 pass
             self.set_conn("Проводник не открылся: " + str(e)[:60], "bad")
+
+    def _avatar_saf_result(self, autoclass, activity, uri, res_code):
+        """v3.5.60: продолжение SAF-выбора — уже в Kivy-потоке (см. _res).
+        v3.5.61: починено — в v3.5.60 bind+startActivityForResult случайно
+        остались внутри этого метода, и проводник не открывался вовсе."""
+        if uri is None:
+            self._avlog("saf: фото не выбрано (код %s)" % res_code)
+            self.set_conn("Фото не выбрано", "warn")
+            return
+        self._avlog("saf: фото выбрано, копирую")
+        self.set_conn("Копирую фото…", "")
+        threading.Thread(target=self._avatar_saf_worker,
+                         args=(autoclass, activity, uri),
+                         name="hy-avatar-saf", daemon=True).start()
 
     def _avatar_saf_worker(self, autoclass, activity, uri):
         """v3.5.57: копия content:// в кэш приложения — Java-каналами
