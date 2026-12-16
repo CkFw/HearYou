@@ -356,12 +356,16 @@ class DrawerMixin:
             if native:
                 self._set_avatar_photo(native)
                 return
-        else:
-            # v3.5.57: на телефоне — системный проводник Android (SAF), тот же
-            # механизм, что у кнопки «Файл». Kivy-FileChooser на Android зависал
-            # (scoped storage прячет файлы), приложение приходилось убивать.
-            self._android_pick_avatar()
-            return
+        # v3.5.64: SAF-проводник (уход в системную activity) на телефоне БОЛЬШЕ НЕ
+        # используется. У владельца репозитория он стабильно валил приложение при
+        # возврате: пока открыта чужая activity, процесс приложения на паузе — и
+        # система (или OEM-убийца фона на Xiaomi/Huawei и т.п.) убивает его; на
+        # возврате мёртвый процесс перезапускается и падает. Известная боль
+        # p4a/Kivy (python-for-android#1844, kivy#5309). В v1.0.0 аватарка ставилась
+        # встроенным FileChooserListView БЕЗ выхода из приложения — и на его телефоне
+        # это работало. Возвращаем именно его: GIF-фильтр на месте, путь из
+        # /storage/emulated/0 на телефоне доступен (WRITE_EXTERNAL_STORAGE в правах).
+        # SAF-метод _android_pick_avatar оставлен в коде, но не вызывается.
         start = os.path.expanduser("~")
         for cand in (os.path.expanduser("~/Pictures"),
                      "/storage/emulated/0/DCIM/Camera",
