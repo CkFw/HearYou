@@ -30,6 +30,7 @@ from hearyou.common import (ACCENT_BTN, AVATAR_GIF_PATH, AVATAR_PATH,
 from hearyou.design import (AV_COLORS, BG, FIELD, GRAY_BTN, ROW, ROW_ACTIVE,
                             RoundButton, SURFACE, TXT, TXT_MUTED,
                             _avatar_gif, _avatar_square_jpeg, avatar_label,
+                            avatar_texture_from_jpeg,
                             card_bg, divider, hint_label, icon_button,
                             nick_color, photo_avatar, status_label,
                             styled_button, styled_input)
@@ -256,11 +257,11 @@ class DrawerMixin:
                     except Exception:
                         ok = False
                     if ok:
-                        # v3.5.63: текстура из байтов в памяти — как в v1.0.0,
-                        # которая на телефоне работала; nocache от старого кэша
+                        # v3.5.65: текстура PIL'ом + Texture.blit_buffer, МИМО
+                        # системного декодера SDL_image — тот самый нативный
+                        # загрузчик, который гремел при запуске в v3.5.57
                         try:
-                            self._my_avatar = CoreImage(io.BytesIO(data),
-                                                        ext="jpg", nocache=True)
+                            self._my_avatar = avatar_texture_from_jpeg(data)
                         except Exception:
                             self._my_avatar = None
                     else:
@@ -707,15 +708,17 @@ class DrawerMixin:
         со своей страховкой. Падение любого шага больше не убивает файлы,
         сохранённые в _avatar_apply, и не роняет приложение целиком.
         v3.5.63: JPEG-текстура строится из байтов в памяти — ТОЧНО так, как в
-        v1.0.0, которая на телефоне работала (файл-путь из v3.5.59 вернули)."""
+        v1.0.0, которая на телефоне работала (файл-путь из v3.5.59 вернули).
+        v3.5.65: JPEG-текстура строится PIL'ом + Texture.blit_buffer, МИМО
+        системного декодера SDL_image — если крешел нативно он, теперь до него
+        дело не доходит; GIF остаётся на CoreImage (анимация)."""
         try:
-            self._avlog("применение: создаю текстуру (BytesIO)")
+            self._avlog("применение: создаю текстуру")
             if is_gif:
                 self._my_avatar = CoreImage(AVATAR_GIF_PATH, nocache=True)
             else:
-                self._my_avatar = CoreImage(io.BytesIO(data), ext="jpg",
-                                            nocache=True)
-            self._avlog("применение: CoreImage готов")
+                self._my_avatar = avatar_texture_from_jpeg(data)
+            self._avlog("применение: текстура готова")
         except Exception:
             traceback.print_exc()
             # фото уже сохранено и уйдёт пиром — просто показываем инициалы
