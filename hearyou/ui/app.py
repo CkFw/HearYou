@@ -325,9 +325,8 @@ class HearyouApp(RegScreenMixin, ChatScreenMixin, DrawerMixin, ChatViewMixin,
             except Exception:
                 traceback.print_exc()
 
-    def _show_crash_report(self):
-        """v3.5.59: после аварийного запуска показываем хвост журналов на экране
-        (можно заскринить и прислать) — вместо logcat/adb."""
+    def _crash_report_text(self):
+        """v3.5.62: хвост журналов одним текстом — для экрана и для «Поделиться»."""
         parts = []
         for fname in ("hearyou_error.txt", "hearyou_avatar_log.txt"):
             try:
@@ -338,7 +337,14 @@ class HearyouApp(RegScreenMixin, ChatScreenMixin, DrawerMixin, ChatViewMixin,
                     parts.append("== " + fname + " ==" + chr(10) + txt)
             except Exception:
                 pass
-        body = (chr(10) + chr(10)).join(parts) or "журналы пусты"
+        return (chr(10) + chr(10)).join(parts) or "журналы пусты"
+
+    def _show_crash_report(self):
+        """v3.5.59: после аварийного запуска показываем хвост журналов на экране
+        (можно заскринить и прислать) — вместо logcat/adb.
+        v3.5.62: добавлена кнопка «Поделиться логом» — на Android открывает
+        системное меню «поделиться текстом», на ПК копирует в буфер."""
+        body = self._crash_report_text()
         from kivy.uix.label import Label as _KLabel
         from kivy.uix.scrollview import ScrollView as _SV
         lbl = _KLabel(text=body, markup=False, font_size=dp(11),
@@ -350,9 +356,38 @@ class HearyouApp(RegScreenMixin, ChatScreenMixin, DrawerMixin, ChatViewMixin,
         sv = _SV(size_hint=(1, None), height=dp(330), bar_width=dp(2))
         sv.add_widget(lbl)
         row = BoxLayout(size_hint_y=None, height=dp(48), spacing=dp(8))
+        row.add_widget(self._modal_btn("Поделиться логом", None,
+                                       lambda i: self._share_log(body)))
         row.add_widget(self._modal_btn("Понятно", ACCENT_BTN,
                                        lambda i: self.close_modal()))
         self._show_modal("Отчёт после аварийного запуска", [sv, row])
+
+    def _share_log(self, body):
+        """v3.5.62: отправить журнал куда угодно (на Android — системное
+        «поделиться», на ПК — буфер обмена)."""
+        try:
+            from kivy.core.clipboard import Clipboard
+            Clipboard.copy(body)
+        except Exception:
+            pass
+        try:
+            from kivy.utils import platform as _plat
+            if _plat == "android":
+                from hearyou.audio import _jni
+                autoclass, _ja = _jni()
+                Intent = autoclass("android.content.Intent")
+                JString = autoclass("java.lang.String")
+                it = Intent(Intent.ACTION_SEND)
+                it.setType("text/plain")
+                it.putExtra(Intent.EXTRA_TEXT, JString(body))
+                PyAct = autoclass("org.kivy.android.PythonActivity")
+                PyAct.mActivity.startActivity(
+                    Intent.createChooser(it, JString("Журнал HearYou")))
+                self.set_conn("Журнал отправлен в «поделиться»", "ok")
+                return
+        except Exception:
+            traceback.print_exc()
+        self.set_conn("Журнал скопирован в буфер обмена", "ok")
 
     def on_pause(self):
         # v3.5.59: флаг «booting» здесь больше НЕ снимаем. Раньше он снимался —

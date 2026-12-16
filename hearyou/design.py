@@ -704,7 +704,7 @@ def photo_avatar(core, d, online=None):
     return root
 
 
-def _avatar_square_jpeg(path, size=256, quality=85):
+def _avatar_square_jpeg(path, size=256, quality=85, log=None):
     """v3.1.0: квадратный JPEG для аватара (центр-кроп). Без PIL — сырой файл.
     v3.5.59: Image.draft() — JPEG декодируется СРАЗУ в уменьшенном масштабе.
     Раньше фото с камеры (12–108 Мп) целиком ложилось в RAM (сотни МБ), Android
@@ -715,7 +715,16 @@ def _avatar_square_jpeg(path, size=256, quality=85):
         import PIL.Image as PILImage
     except Exception:
         PILImage = None
+    # v3.5.62: отметки на каждом нативном шаге — если процесс убьёт внутри
+    # libjpeg, по журналу будет видно, на каком именно вызове
+    def _l(m):
+        if log:
+            try:
+                log(m)
+            except Exception:
+                pass
     if PILImage is not None:
+        _l("конвертация: открываю файл")
         im = PILImage.open(path)
         try:
             w0, h0 = im.size
@@ -728,24 +737,29 @@ def _avatar_square_jpeg(path, size=256, quality=85):
                 pass
             raise RuntimeError("фото слишком большое (%dx%d) — выбери поменьше"
                                % (w0, h0))
+        _l("конвертация: размер %dx%d, формат %s" % (w0, h0, im.format))
         # draft() выбирает родной масштаб декодера JPEG (1/2..1/8) так, чтобы
         # результат был не меньше цели — RAM падает в десятки раз
         try:
             im.draft("RGB", (size * 2, size * 2))
         except Exception:
             pass
+        _l("конвертация: draft готов")
         try:
             from PIL import ImageOps
             im = ImageOps.exif_transpose(im)   # фото с камеры бывает повёрнутым
         except Exception:
             pass
         im = im.convert("RGB")
+        _l("конвертация: декодирована, %dx%d" % im.size)
         w, h = im.size
         side = min(w, h)
         im = im.crop(((w - side) // 2, (h - side) // 2,
                       (w + side) // 2, (h + side) // 2)).resize((size, size))
+        _l("конвертация: кроп+ресайз готовы")
         buf = io.BytesIO()
         im.save(buf, format="JPEG", quality=quality)
+        _l("конвертация: JPEG собран")
         try:
             im.close()
         except Exception:
@@ -760,7 +774,7 @@ def _avatar_square_jpeg(path, size=256, quality=85):
 AVATAR_GIF_MAX = 110000   # v3.5.56: my_prof_payload режет av >120 КБ — держим запас
 
 
-def _avatar_gif(path, size=256):
+def _avatar_gif(path, size=256, log=None):
     """v3.5.56: анимированный квадратный GIF для аватара.
     Центр-кроп каждого кадра, количество кадров ограничено; размер гоним вниз
     (256 -> 96 px, меньше кадров), пока не влезем в лимит синхронизации профиля.
@@ -770,12 +784,20 @@ def _avatar_gif(path, size=256):
         from PIL import ImageSequence
     except Exception:
         ImageSequence = None
+    def _l(m):
+        if log:
+            try:
+                log(m)
+            except Exception:
+                pass
+    _l("конвертация: открываю GIF")
     im = PILImage.open(path)
     # v3.5.59: габарит кадра из заголовка — гигантские GIF не декодируем вовсе
     try:
         fw0, fh0 = im.size
     except Exception:
         fw0 = fh0 = 0
+    _l("конвертация: кадр %dx%d" % (fw0, fh0))
     if fw0 * fh0 > 16000000:   # кадр больше ~16 Мп
         try:
             im.close()
@@ -786,6 +808,7 @@ def _avatar_gif(path, size=256):
     if ImageSequence is not None:
         for fr in ImageSequence.Iterator(im):
             frames.append(fr.convert("RGB"))
+            _l("конвертация: кадр %d раскручен" % len(frames))
             if len(frames) >= 32:
                 break
     else:
