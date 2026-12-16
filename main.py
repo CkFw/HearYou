@@ -22,9 +22,21 @@ except Exception:
 # точное место смерти даже для нативного креша. Включается максимально рано.
 try:
     import faulthandler as _fh_mod
-    from hearyou.common import DATA_HOME as _DH
-    _fh_file = open(os.path.join(_DH, "hearyou_native.txt"), "a",
-                    encoding="utf-8", errors="replace")
+    from hearyou.common import DATA_HOME as _DH, LOG_MIRROR_DIR as _LMD
+    # v3.5.67: файл стека сначала пробуем открыть в Download/hearyou_logs —
+    # оттуда его можно прислать любым проводником, даже когда приложение
+    # не запускается; не вышло — в приватную папку приложения
+    _fh_file = None
+    try:
+        if not os.path.isdir(_LMD):
+            os.makedirs(_LMD)
+        _fh_file = open(os.path.join(_LMD, "hearyou_native.txt"), "a",
+                        encoding="utf-8", errors="replace")
+    except Exception:
+        _fh_file = None
+    if _fh_file is None:
+        _fh_file = open(os.path.join(_DH, "hearyou_native.txt"), "a",
+                        encoding="utf-8", errors="replace")
     _fh_mod.enable(_fh_file, all_threads=True)
 except Exception:
     pass
