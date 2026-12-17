@@ -22,11 +22,11 @@ import time
 from hashlib import md5
 import traceback
 from hearyou.audio import is_phone
-from hearyou.common import (ACCENT_BTN, AVATAR_GIF_PATH, AVATAR_PATH,
-                            AVATAR_TEX_PATH, CONFIG_PATH, DATA_HOME, HIST_PAGE,
-                            MUTED, OK, PEERS_PATH, VERSION, debug_log, esc,
-                            load_json, load_store, read_enc_file, save_json,
-                            write_enc_file)
+from hearyou.common import (ACCENT_BTN, AVATAR_GIF_PATH, AVATAR_LOAD_MARKER,
+                            AVATAR_PATH, AVATAR_TEX_PATH, CONFIG_PATH,
+                            DATA_HOME, HIST_PAGE, MUTED, OK, PEERS_PATH,
+                            VERSION, debug_log, esc, load_json, load_store,
+                            read_enc_file, save_json, write_enc_file)
 from hearyou.design import (AV_COLORS, AnimatedAvatar, BG, FIELD, GRAY_BTN,
                             ON_ANDROID, ROW, ROW_ACTIVE, RoundButton, SURFACE,
                             TXT, TXT_MUTED, _avatar_gif, _avatar_square_jpeg,
@@ -234,6 +234,29 @@ class DrawerMixin:
     def _load_my_avatar(self):
         self._my_avatar = None
         self._avlog("старт: загрузка аватарки")
+        # v3.5.71: защита от вылета-по-кругу. Native-краш при загрузке try/except
+        # не ловит: если приложение умерло ПРИ прошлой загрузке аватарки, маркер
+        # остался — на этом старте аватарку отключаем и чистим, чтобы приложение
+        # вообще запустилось (иначе Android перезапускает его по кругу).
+        try:
+            if os.path.isfile(AVATAR_LOAD_MARKER):
+                os.remove(AVATAR_LOAD_MARKER)
+                self._avlog("старт: ПРОПУСК аватарки — прошлый старт умер при её "
+                            "загрузке, сбрасываю флаги и файлы")
+                cfg = load_json(CONFIG_PATH, {})
+                cfg["avatar_photo"] = False
+                cfg["avatar_gif"] = False
+                save_json(CONFIG_PATH, cfg)
+                for _p in (AVATAR_PATH, AVATAR_GIF_PATH, AVATAR_TEX_PATH):
+                    try:
+                        os.remove(_p)
+                    except Exception:
+                        pass
+                return
+            with open(AVATAR_LOAD_MARKER, "w") as f:
+                f.write("loading")
+        except Exception:
+            pass
         try:
             cfg = load_json(CONFIG_PATH, {})
             if cfg.get("avatar_photo") and os.path.isfile(AVATAR_PATH):
@@ -284,13 +307,18 @@ class DrawerMixin:
                         except Exception:
                             ok = False
                     if ok:
-                        # v3.5.65: текстура PIL'ом + Texture.blit_buffer, МИМО
-                        # системного декодера SDL_image — тот самый нативный
-                        # загрузчик, который гремел при запуске в v3.5.57
+                        # v3.5.71: на Android — java-декодер + GL-текстура, БЕЗ
+                        # SDL_image/CoreImage и БЕЗ PIL (оба роняли процесс)
                         try:
-                            self._my_avatar = avatar_texture_from_jpeg(data)
+                            self._my_avatar = avatar_texture_from_jpeg(
+                                data, log=self._avlog)
                         except Exception:
+                            traceback.print_exc()
                             self._my_avatar = None
+                        try:
+                            os.remove(AVATAR_LOAD_MARKER)
+                        except Exception:
+                            pass
                     else:
                         self._avlog("старт: JPEG-аватарка битая — сбрасываю")
                         try:
@@ -306,6 +334,11 @@ class DrawerMixin:
                             pass
         except Exception:
             self._my_avatar = None
+        # v3.5.71: дошли до конца живыми — маркер больше не нужен
+        try:
+            os.remove(AVATAR_LOAD_MARKER)
+        except Exception:
+            pass
 
     def _swap_av_widget(self, old, new):
         if old is None or new is None:
@@ -693,9 +726,9 @@ class DrawerMixin:
                 cfg["avatar_photo"] = True
                 cfg["avatar_gif"] = False
                 save_json(CONFIG_PATH, cfg)
-                self._avlog("применение: текстура из bytes (CoreImage, путь v3.5.38)")
-                self._my_avatar = CoreImage(io.BytesIO(data),
-                                            ext="jpg", nocache=True)
+                self._avlog("применение: текстура java-декодером + GL (без SDL_image)")
+                self._my_avatar = avatar_texture_from_jpeg(data,
+                                                           log=self._avlog)
                 try:
                     self.close_modal()
                 except Exception:
