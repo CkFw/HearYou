@@ -152,28 +152,19 @@ class HearyouApp(RegScreenMixin, ChatScreenMixin, DrawerMixin, ChatViewMixin,
                 traceback.print_exc()
 
         # v3.1.0: своё фото-аватар из кэша
+        # v3.5.76: грузим при ЛЮБОМ старте, включая аварийный. Раньше в
+        # safe-boot загрузка пропускалась, а таймер через 10 с вслепую стирал
+        # маркер — при этом файлы аватарки и cfg avatar_photo=True оставались
+        # (v3.5.63), и следующий обычный старт грузил отравленную аватарку тем
+        # же нативно падающим кодом — вылет-по-кругу возвращался со второго
+        # перезапуска. Теперь маркер-ветка в _load_my_avatar всегда срабатывает
+        # в build(): видит маркер — отключает аватарку, чистит файлы, снимает
+        # маркер. Таймер-стиратель удалён — стирать маркер может только сама
+        # загрузка.
         try:
-            if self._safe_boot:
-                # v3.5.58: аварийный запуск — аватарку вообще не трогаем
-                self._my_avatar = None
-            else:
-                self._load_my_avatar()
+            self._load_my_avatar()
         except Exception:
             self._my_avatar = None
-        # v3.5.71: страховка — если маркер загрузки аватарки ещё жив через 10 с
-        # после старта (значит, до загрузчика дело не дошло или аварийный запуск),
-        # убираем его, чтобы он не сработал при следующем старте.
-        try:
-            from hearyou.common import AVATAR_LOAD_MARKER as _AVM
-            def _clear_av_marker(_dt):
-                try:
-                    if os.path.isfile(_AVM):
-                        os.remove(_AVM)
-                except Exception:
-                    pass
-            Clock.schedule_once(_clear_av_marker, 10)
-        except Exception:
-            pass
         self.my_id = ""
         self.my_port = 0
         self.my_addr = ""
