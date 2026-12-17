@@ -704,56 +704,27 @@ class DrawerMixin:
 
     def _set_avatar_photo(self, path):
         if ON_ANDROID:
-            # v3.5.68: путь ТОЧНО как в рабочей на телефоне v3.5.38 — ВСЁ
-            # синхронно на UI-потоке, без фонового потока и без отложенных
-            # Clock-тиков (worker + schedule_once(_avatar_finish_ui, 1.0)
-            # появились в v3.5.57-v3.5.60, и на телефоне с этого момента
-            # стабильные вылеты). Отличие от 3.5.38 одно: конверт не PIL
-            # (его сборка в APK падала нативно), а родной Java-декодер.
+            # v3.5.72: «зависает и вылетает» — это ANR. В v3.5.68-v3.5.71 вся
+            # тяжёлая работа (чтение файла из scoped storage, java-декод,
+            # шифрование, запись) шла СИНХРОННО на UI-потоке: большое фото
+            # занимает больше 5 секунд, Android считает приложение зависшим
+            # и убивает его. Теперь тяжёлое — в фоновом потоке (как на ПК
+            # с v3.5.57), на UI-потоке остаётся ТОЛЬКО создание GL-текстуры
+            # (Clock.schedule_once из воркера — это потокобезопасно).
             try:
-                try:
-                    _sz = os.path.getsize(str(path))
-                except Exception:
-                    _sz = -1
-                self._avlog("применение: файл %s (%d байт)"
-                            % (str(path)[-80:], _sz))
-                self.set_conn("Обрабатываю фото…", "")
-                self._avlog("применение: конверт Java (без Pillow), синхронно")
-                data = avatar_convert_android(str(path), log=self._avlog)
-                self._avlog("применение: пишу enc-файл")
-                write_enc_file(AVATAR_PATH, data)
-                cfg = load_json(CONFIG_PATH, {})
-                cfg["avatar_photo"] = True
-                cfg["avatar_gif"] = False
-                save_json(CONFIG_PATH, cfg)
-                self._avlog("применение: текстура java-декодером + GL (без SDL_image)")
-                self._my_avatar = avatar_texture_from_jpeg(data,
-                                                           log=self._avlog)
-                try:
-                    self.close_modal()
-                except Exception:
-                    traceback.print_exc()
-                try:
-                    self._apply_my_avatar_widgets()
-                except Exception:
-                    traceback.print_exc()
-                self.set_conn("Фото установлено", "ok")
-                self._avlog("применение: готово")
-
-                def _push_bg():
-                    try:
-                        self.backend.push_my_prof()
-                    except Exception:
-                        pass
-                # сеть — всё ещё не на UI-потоке (v3.5.58)
-                threading.Thread(target=_push_bg,
-                                 name="hy-prof-push", daemon=True).start()
-            except Exception as _e:
-                traceback.print_exc()
-                self._avlog("применение: ОШИБКА " + repr(_e)[:200])
-                self.set_conn("Не удалось открыть фото", "bad")
-                self._show_error_popup(_e)
+                _sz = os.path.getsize(str(path))
+            except Exception:
+                _sz = -1
+            self._avlog("применение: файл %s (%d байт)"
+                        % (str(path)[-80:], _sz))
+            self.set_conn("Обрабатываю фото…", "")
+            threading.Thread(target=self._avatar_apply_worker,
+                             args=(str(path),),
+                             name="hy-avatar-apply", daemon=True).start()
             return
+        self._set_avatar_photo_pc(path)
+
+    def _set_avatar_photo_pc(self, path):
         # v3.5.57: конвертация (Pillow) ушла в фоновый поток — большое фото на
         # UI-потоке подвешивало приложение (на телефоне выглядело как «зависло»)
         self.set_conn("Обрабатываю фото…", "")
@@ -761,6 +732,65 @@ class DrawerMixin:
         threading.Thread(target=self._avatar_convert_worker,
                          args=(str(path),),
                          name="hy-avatar-conv", daemon=True).start()
+
+    def _avatar_apply_worker(self, path):
+        """v3.5.72: фоновый поток — чтение фото, java-конверт, шифрование,
+        запись, cfg. Никакого UI отсюда напрямую не трогаем, только
+        Clock.schedule_once (он потокобезопасен)."""
+        try:
+            self._avlog("применение: конверт Java (фоновый поток)")
+            data = avatar_convert_android(path, log=self._avlog)
+            self._avlog("применение: пишу enc-файл")
+            write_enc_file(AVATAR_PATH, data)
+            cfg = load_json(CONFIG_PATH, {})
+            cfg["avatar_photo"] = True
+            cfg["avatar_gif"] = False
+            save_json(CONFIG_PATH, cfg)
+            self._avlog("применение: сохранено, текстура — на UI-потоке")
+            Clock.schedule_once(
+                lambda dt: self._avatar_finish_ui(data), 0)
+        except Exception as _e:
+            traceback.print_exc()
+            self._avlog("применение: ОШИБКА " + repr(_e)[:200])
+            Clock.schedule_once(
+                lambda dt: self._avatar_fail_ui(_e), 0)
+
+    def _avatar_finish_ui(self, data):
+        """v3.5.72: UI-финал — только текстура + виджеты (быстрые операции)."""
+        try:
+            self._my_avatar = avatar_texture_from_jpeg(data,
+                                                       log=self._avlog)
+        except Exception as _e:
+            traceback.print_exc()
+            self._avlog("применение: ОШИБКА текстуры " + repr(_e)[:200])
+            self._avatar_fail_ui(_e)
+            return
+        try:
+            self.close_modal()
+        except Exception:
+            traceback.print_exc()
+        try:
+            self._apply_my_avatar_widgets()
+        except Exception:
+            traceback.print_exc()
+        self.set_conn("Фото установлено", "ok")
+        self._avlog("применение: готово")
+
+        def _push_bg():
+            try:
+                self.backend.push_my_prof()
+            except Exception:
+                pass
+        threading.Thread(target=_push_bg,
+                         name="hy-prof-push", daemon=True).start()
+
+    def _avatar_fail_ui(self, err):
+        """v3.5.72: ошибка применения фото — статус + окно с текстом."""
+        try:
+            self.set_conn("Не удалось открыть фото", "bad")
+        except Exception:
+            pass
+        self._show_error_popup(err)
 
     def _avatar_convert_worker(self, path):
         try:
