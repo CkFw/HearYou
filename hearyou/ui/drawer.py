@@ -732,12 +732,7 @@ class DrawerMixin:
                 self._avlog("применение: файл %s (%d байт)"
                             % (str(path)[-80:], _sz))
                 p = str(path)
-                if p.lower().endswith(".gif"):
-                    # v3.5.74: гифки на телефоне не ставим — в 3.5.38 этот путь
-                    # требовал Pillow, которого в APK не было; отдаём понятный статус
-                    self._avlog("применение: gif отклонён (на телефоне фото)")
-                    self.set_conn("Гифки на телефоне пока не ставятся — выбери фото", "warn")
-                    return
+                is_gif = p.lower().endswith(".gif")
                 # v3.5.75: маркер и на этапе ПРИМЕНЕНИЯ. Нативный краш try/except
                 # не ловит: если процесс умрёт посреди применения, при следующем
                 # старте _load_my_avatar увидит маркер и отключит аватарку —
@@ -748,8 +743,20 @@ class DrawerMixin:
                 except Exception:
                     pass
                 self.set_conn("Обрабатываю фото…", "")
-                self._avlog("применение: читаю файл в память")
-                data = avatar_read_bytes(p, log=self._avlog)
+                if is_gif:
+                    # v3.5.78: гифка на телефоне — БОЛЬШЕ не отклонение. Первый кадр
+                    # декодирует РОДНОЙ java-декодер BitmapFactory (как у видеокружков),
+                    # без Pillow, результат — обычный JPEG 256px. В v3.5.38 GIF-путь
+                    # требовал Pillow (в APK его не было), с 3.5.74 гифки просто
+                    # отклонялись со статусом. Порченые/битые гифки мимо java-декода
+                    # не пройдут — упадут с питоновской ошибкой в popup, без segfault.
+                    self._avlog("применение: gif -> первый кадр java-декодером "
+                                "(BitmapFactory), БЕЗ Pillow")
+                    data = avatar_convert_android(p, size=256, quality=85,
+                                                  log=self._avlog)
+                else:
+                    self._avlog("применение: читаю файл в память")
+                    data = avatar_read_bytes(p, log=self._avlog)
                 self._avlog("применение: пишу enc-файл (%d байт)" % len(data))
                 write_enc_file(AVATAR_PATH, data)
                 cfg = load_json(CONFIG_PATH, {})
