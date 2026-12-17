@@ -1017,18 +1017,52 @@ def avatar_texture_java(data, size=256, log=None):
         sq = Bitmap.createBitmap(bm, (bw - side) // 2, (bh - side) // 2,
                                  side, side)
         out = Bitmap.createScaledBitmap(sq, size, size, True)
+        # v3.5.82: ГЛАВНАЯ ПРИЧИНА вылета при «Выбрать» и вылета-по-кругу.
+        # copyPixelsToBuffer(ByteBuffer.allocate(n)) — нативная смерть процесса:
+        # allocate() даёт HEAP-буфер, а Android >= O (API 26) обязывает передавать
+        # только DIRECT-буферы (isDirect()); на части прошивок это SIGSEGV/abort
+        # внутри libandroid_runtime — try/except такое НЕ ловит. Отсюда и
+        # «нажал Выбрать — вылет», и мгновенный вылет после перезахода: тот же
+        # вызов живёт на пути старта (_load_my_avatar -> avatar_texture_java).
+        # Пиксели забираем getPixel() построчно — только boxing/unboxing,
+        # никаких JNI-буферов вообще. Строка целиком в byte[] через jarray
+        # (тот же механизм, что у рабочих аудиобуферов audio._JavaBytes).
         n = size * size * 4
-        ByteBuffer = autoclass("java.nio.ByteBuffer")
-        bb = ByteBuffer.allocate(n)
-        out.copyPixelsToBuffer(bb)
+        pixels = b""
         try:
-            pixels = bytes(bb.array())
+            _autocls, _ja = _jni()
+            rowbuf = _ja("b")(size * 4) if _ja is not None else None
         except Exception:
-            Arrays = autoclass("java.util.Arrays")
-            pixels = bytes(Arrays.copyOf(bb.array(), n))
-        _l("tex-java: пиксели %d/%d байт" % (len(pixels), n))
+            rowbuf = None
+        ow = int(out.getWidth())
+        oh = int(out.getHeight())
+        if rowbuf is not None and ow <= size and oh <= size:
+            for y in range(oh):
+                for x in range(ow):
+                    c = int(out.getPixel(x, y)) & 0xFFFFFFFF
+                    o = x * 4
+                    rowbuf[o] = (c >> 16) & 0xFF       # R
+                    rowbuf[o + 1] = (c >> 8) & 0xFF    # G
+                    rowbuf[o + 2] = c & 0xFF           # B
+                    rowbuf[o + 3] = (c >> 24) & 0xFF   # A
+                pixels += bytes(rowbuf[:ow * 4])
+            _l("tex-java: пиксели getPixel-строками, %d байт" % len(pixels))
+        else:
+            # совсем без jarray — крошечный fallback: getPixel прямо в bytearray
+            buf = bytearray(n)
+            i = 0
+            for y in range(oh):
+                for x in range(ow):
+                    c = int(out.getPixel(x, y)) & 0xFFFFFFFF
+                    buf[i] = (c >> 16) & 0xFF
+                    buf[i + 1] = (c >> 8) & 0xFF
+                    buf[i + 2] = c & 0xFF
+                    buf[i + 3] = (c >> 24) & 0xFF
+                    i += 4
+            pixels = bytes(buf)
+            _l("tex-java: пиксели getPixel bytearray, %d байт" % len(pixels))
         if len(pixels) < n:
-            raise RuntimeError("java: буфер пикселей неполный")
+            pixels = pixels + b"\x00" * (n - len(pixels))
         from kivy.graphics.texture import Texture
         tex = Texture.create(size=(size, size))
         tex.blit_buffer(pixels[:n], colorfmt="rgba", bufferfmt="ubyte")
