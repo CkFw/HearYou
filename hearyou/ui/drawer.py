@@ -738,6 +738,15 @@ class DrawerMixin:
                     self._avlog("применение: gif отклонён (на телефоне фото)")
                     self.set_conn("Гифки на телефоне пока не ставятся — выбери фото", "warn")
                     return
+                # v3.5.75: маркер и на этапе ПРИМЕНЕНИЯ. Нативный краш try/except
+                # не ловит: если процесс умрёт посреди применения, при следующем
+                # старте _load_my_avatar увидит маркер и отключит аватарку —
+                # вылет-по-кругу стал невозможен в принципе, с ПЕРВОГО перезапуска.
+                try:
+                    with open(AVATAR_LOAD_MARKER, "w") as f:
+                        f.write("apply")
+                except Exception:
+                    pass
                 self.set_conn("Обрабатываю фото…", "")
                 self._avlog("применение: читаю файл в память")
                 data = avatar_read_bytes(p, log=self._avlog)
@@ -760,6 +769,11 @@ class DrawerMixin:
                     traceback.print_exc()
                 self.set_conn("Фото установлено", "ok")
                 self._avlog("применение: готово")
+                # v3.5.75: дошли живыми — маркер применения больше не нужен
+                try:
+                    os.remove(AVATAR_LOAD_MARKER)
+                except Exception:
+                    pass
 
                 def _push_bg():
                     try:
@@ -771,6 +785,11 @@ class DrawerMixin:
             except Exception as _e:
                 traceback.print_exc()
                 self._avlog("применение: ОШИБКА " + repr(_e)[:200])
+                # v3.5.75: python-ошибка — маркер применения снимаем сразу
+                try:
+                    os.remove(AVATAR_LOAD_MARKER)
+                except Exception:
+                    pass
                 self.set_conn("Не удалось открыть фото", "bad")
                 self._show_error_popup(_e)
             return
