@@ -776,19 +776,12 @@ except Exception:
     _KY_PLATFORM = ""
 
 
-def avatar_convert_android(path, size=256, quality=85, log=None):
-    """v3.5.67: конвертация фото на телефоне РОДНЫМ Java-декодером
-    (BitmapFactory), ПОЛНОСТЬЮ БЕЗ Pillow. Сборка Pillow в APK стабильно
-    валила процесс нативно на телефоне владельца: мгновенная смерть сразу
-    после выбора любого фото/GIF, без логов и трейсбеков, ава не записывалась
-    (v3.5.56-v3.5.66). На ПК Pillow работает — там он и остался.
-    BitmapFactory.decodeByteArray + inSampleSize декодирует СРАЗУ уменьшенно
-    (аналог draft() у PIL, RAM — десятки КБ; v3.5.69: файл сначала читается в
-    память тремя фолбэками — python open / java FileInputStream / MediaStore, т.к. на
-    Android 10+ прямой путь к чужому файлу читать нельзя), поворот по EXIF, центр-кроп,
-    ресайз, JPEG. GIF декодируется в ПЕРВЫЙ кадр (анимация аватарки на
-    телефоне отключена — она тоже жила на PIL). Тот же Java-путь, что у
-    кружочков (audio.py), которые на телефоне работают. Возвращает bytes."""
+def avatar_read_bytes(path, log=None):
+    """v3.5.74: чтение файла в память (вынесено из avatar_convert_android).
+    python open — ПЕРВЫЙ и основной: в рабочей на телефоне v3.5.38 файл
+    читался по прямому пути, и если он читается — pyjnius вообще не
+    вызывается. Фолбэки java FileInputStream / MediaStore — только если
+    open не смог (scoped storage)."""
     def _l(m):
         if log:
             try:
@@ -797,21 +790,6 @@ def avatar_convert_android(path, size=256, quality=85, log=None):
                 pass
     from hearyou.audio import _jni
     autoclass, _ja = _jni()
-    _l("java: pyjnius ок")
-    BitmapFactory = autoclass("android.graphics.BitmapFactory")
-    Bitmap = autoclass("android.graphics.Bitmap")
-    Matrix = autoclass("android.graphics.Matrix")
-    ByteArrayOutputStream = autoclass("java.io.ByteArrayOutputStream")
-    # v3.5.70: вложенные классы НЕЛЬЗЯ брать через точку (BitmapFactory.Options) —
-    # pyjnius на сборке p4a не резолвит их как атрибуты (ловили AttributeError
-    # «BitmapFactory has no attribute …» на телефоне). Только явный autoclass с $.
-    BmOptions = autoclass("android.graphics.BitmapFactory$Options")
-    CompressFormat = autoclass("android.graphics.Bitmap$CompressFormat")
-    # v3.5.69: НАЙДЕНА ПРИЧИНА «ничего не происходит» в v3.5.68. На Android 10+
-    # (scoped storage) чтение ЧУЖОГО файла по прямому пути /storage/emulated/0/*
-    # запрещено: decodeFile молча возвращает null, ошибка глоталась выше, и
-    # выглядело это как «нажал Выбрать — и тишина». Читаем файл В ПАМЯТЬ тремя
-    # способами по очереди, декодируем уже из памяти (decodeByteArray).
     raw = None
     try:
         with open(str(path), "rb") as f:
@@ -896,6 +874,47 @@ def avatar_convert_android(path, size=256, quality=85, log=None):
     if not raw or len(raw) < 16:
         raise RuntimeError("фото не читается ни одним способом (%s)"
                            % str(path)[-60:])
+    return raw
+
+
+def avatar_convert_android(path, size=256, quality=85, log=None):
+    """v3.5.67: конвертация фото на телефоне РОДНЫМ Java-декодером
+    (BitmapFactory), ПОЛНОСТЬЮ БЕЗ Pillow. Сборка Pillow в APK стабильно
+    валила процесс нативно на телефоне владельца: мгновенная смерть сразу
+    после выбора любого фото/GIF, без логов и трейсбеков, ава не записывалась
+    (v3.5.56-v3.5.66). На ПК Pillow работает — там он и остался.
+    BitmapFactory.decodeByteArray + inSampleSize декодирует СРАЗУ уменьшенно
+    (аналог draft() у PIL, RAM — десятки КБ; v3.5.69: файл сначала читается в
+    память тремя фолбэками — python open / java FileInputStream / MediaStore, т.к. на
+    Android 10+ прямой путь к чужому файлу читать нельзя), поворот по EXIF, центр-кроп,
+    ресайз, JPEG. GIF декодируется в ПЕРВЫЙ кадр (анимация аватарки на
+    телефоне отключена — она тоже жила на PIL). Тот же Java-путь, что у
+    кружочков (audio.py), которые на телефоне работают. Возвращает bytes."""
+    def _l(m):
+        if log:
+            try:
+                log(m)
+            except Exception:
+                pass
+    from hearyou.audio import _jni
+    autoclass, _ja = _jni()
+    _l("java: pyjnius ок")
+    BitmapFactory = autoclass("android.graphics.BitmapFactory")
+    Bitmap = autoclass("android.graphics.Bitmap")
+    Matrix = autoclass("android.graphics.Matrix")
+    ByteArrayOutputStream = autoclass("java.io.ByteArrayOutputStream")
+    # v3.5.70: вложенные классы НЕЛЬЗЯ брать через точку (BitmapFactory.Options) —
+    # pyjnius на сборке p4a не резолвит их как атрибуты (ловили AttributeError
+    # «BitmapFactory has no attribute …» на телефоне). Только явный autoclass с $.
+    BmOptions = autoclass("android.graphics.BitmapFactory$Options")
+    CompressFormat = autoclass("android.graphics.Bitmap$CompressFormat")
+    # v3.5.69: НАЙДЕНА ПРИЧИНА «ничего не происходит» в v3.5.68. На Android 10+
+    # (scoped storage) чтение ЧУЖОГО файла по прямому пути /storage/emulated/0/*
+    # запрещено: decodeFile молча возвращает null, ошибка глоталась выше, и
+    # выглядело это как «нажал Выбрать — и тишина». Читаем файл В ПАМЯТЬ тремя
+    # способами по очереди, декодируем уже из памяти (decodeByteArray).
+    # v3.5.74: чтение вынесено в avatar_read_bytes (python open первым)
+    raw = avatar_read_bytes(path, log=log)
     # поворот из EXIF — тоже из памяти (InputStream-конструктор, API 24+)
     rot = 0
     try:
@@ -1031,11 +1050,10 @@ def avatar_texture_java(data, size=256, log=None):
 def avatar_texture_from_jpeg(data, log=None):
     """v3.5.65: текстура из JPEG-байтов МИМО системного декодера (SDL_image).
     v3.5.71: на Android — java+GL (avatar_texture_java).
-    v3.5.73: на Android ПЕРВЫМ идёт PIL+GL — он на устройстве владельца
-    доказанно работает: видео-звонки (call_ui.on_video_frame, порядок
-    ["pil","ci"]) декодируют кадры именно так, и видео показывается.
-    Java-путь (ByteBuffer/copyPixelsToBuffer) — только запасной.
-    Данные тут — уже маленький JPEG 256px, PIL'у это ничего не стоит.
+    v3.5.73: на Android ПЕРВЫМ — PIL+GL (видео-звонки так работают).
+    v3.5.74: порядок на Android — PIL (draft, доказан видео-звонками) →
+    CoreImage из памяти (ИМЕННО так работала аватарка в v3.5.38 на телефоне
+    владельца, когда PIL в APK ещё не было) → java (запасной).
     На ПК — как было: PIL → RGBA → Texture."""
     import io as _io
     if ON_ANDROID:
@@ -1043,6 +1061,11 @@ def avatar_texture_from_jpeg(data, log=None):
             from kivy.graphics.texture import Texture
             import PIL.Image as _PImage
             im = _PImage.open(_io.BytesIO(data))
+            try:
+                # JPEG декодируется сразу уменьшенным (аналог inSampleSize)
+                im.draft("RGB", (512, 512))
+            except Exception:
+                pass
             im.load()
             im = im.convert("RGBA")
             tex = Texture.create(size=im.size)
@@ -1063,7 +1086,30 @@ def avatar_texture_from_jpeg(data, log=None):
         except Exception as _e:
             if log:
                 try:
-                    log("tex: PIL упал (%r) — пробую java" % (_e,))
+                    log("tex: PIL упал (%r) — пробую CoreImage (3.5.38)" % (_e,))
+                except Exception:
+                    pass
+        try:
+            from kivy.core.image import Image as _CoreImage
+            ci = _CoreImage(_io.BytesIO(data), ext="jpg", nocache=True)
+            tex = ci.texture
+
+            class _StaticAv2(object):
+                anim_available = False
+                def bind(self, *a, **k):
+                    pass
+            sh = _StaticAv2()
+            sh.texture = tex
+            if log:
+                try:
+                    log("tex: CoreImage ok %s" % (ci.size,))
+                except Exception:
+                    pass
+            return sh
+        except Exception as _e:
+            if log:
+                try:
+                    log("tex: CoreImage упал (%r) — пробую java" % (_e,))
                 except Exception:
                     pass
             return avatar_texture_java(data, log=log)

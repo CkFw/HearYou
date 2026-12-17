@@ -31,7 +31,8 @@ from hearyou.design import (AV_COLORS, AnimatedAvatar, BG, FIELD, GRAY_BTN,
                             ON_ANDROID, ROW, ROW_ACTIVE, RoundButton, SURFACE,
                             TXT, TXT_MUTED, _avatar_gif, _avatar_square_jpeg,
                             avatar_convert_android, avatar_label,
-                            avatar_texture_from_jpeg, card_bg, divider,
+                            avatar_read_bytes, avatar_texture_from_jpeg,
+                            card_bg, divider,
                             hint_label, icon_button, nick_color, photo_avatar,
                             status_label, styled_button, styled_input)
 class DrawerMixin:
@@ -715,23 +716,63 @@ class DrawerMixin:
 
     def _set_avatar_photo(self, path):
         if ON_ANDROID:
-            # v3.5.72: «зависает и вылетает» — это ANR. В v3.5.68-v3.5.71 вся
-            # тяжёлая работа (чтение файла из scoped storage, java-декод,
-            # шифрование, запись) шла СИНХРОННО на UI-потоке: большое фото
-            # занимает больше 5 секунд, Android считает приложение зависшим
-            # и убивает его. Теперь тяжёлое — в фоновом потоке (как на ПК
-            # с v3.5.57), на UI-потоке остаётся ТОЛЬКО создание GL-текстуры
-            # (Clock.schedule_once из воркера — это потокобезопасно).
+            # v3.5.74: восстановлен РОВНО поток v3.5.38 (файл-эталон от владельца),
+            # который работал на телефоне: сырые байты -> enc-файл -> cfg ->
+            # текстура из памяти -> виджеты, ВСЁ синхронно на UI-потоке.
+            # В 3.5.38 на Android в этом пути не было ни Pillow, ни pyjnius.
+            # Все «улучшения» v3.5.56-3.5.73 (PIL-воркер, java-декод,
+            # ExifInterface, ByteBuffer-текстуры, фоновые потоки + pyjnius)
+            # только ломали то, что работало. python open первым — как в 3.5.38
+            # по прямому пути; java/MediaStore фолбэки только если open не смог.
             try:
-                _sz = os.path.getsize(str(path))
-            except Exception:
-                _sz = -1
-            self._avlog("применение: файл %s (%d байт)"
-                        % (str(path)[-80:], _sz))
-            self.set_conn("Обрабатываю фото…", "")
-            threading.Thread(target=self._avatar_apply_worker,
-                             args=(str(path),),
-                             name="hy-avatar-apply", daemon=True).start()
+                try:
+                    _sz = os.path.getsize(str(path))
+                except Exception:
+                    _sz = -1
+                self._avlog("применение: файл %s (%d байт)"
+                            % (str(path)[-80:], _sz))
+                p = str(path)
+                if p.lower().endswith(".gif"):
+                    # v3.5.74: гифки на телефоне не ставим — в 3.5.38 этот путь
+                    # требовал Pillow, которого в APK не было; отдаём понятный статус
+                    self._avlog("применение: gif отклонён (на телефоне фото)")
+                    self.set_conn("Гифки на телефоне пока не ставятся — выбери фото", "warn")
+                    return
+                self.set_conn("Обрабатываю фото…", "")
+                self._avlog("применение: читаю файл в память")
+                data = avatar_read_bytes(p, log=self._avlog)
+                self._avlog("применение: пишу enc-файл (%d байт)" % len(data))
+                write_enc_file(AVATAR_PATH, data)
+                cfg = load_json(CONFIG_PATH, {})
+                cfg["avatar_photo"] = True
+                cfg["avatar_gif"] = False
+                save_json(CONFIG_PATH, cfg)
+                self._avlog("применение: текстура из памяти (как в 3.5.38)")
+                self._my_avatar = avatar_texture_from_jpeg(data,
+                                                           log=self._avlog)
+                try:
+                    self.close_modal()
+                except Exception:
+                    traceback.print_exc()
+                try:
+                    self._apply_my_avatar_widgets()
+                except Exception:
+                    traceback.print_exc()
+                self.set_conn("Фото установлено", "ok")
+                self._avlog("применение: готово")
+
+                def _push_bg():
+                    try:
+                        self.backend.push_my_prof()
+                    except Exception:
+                        pass
+                threading.Thread(target=_push_bg,
+                                 name="hy-prof-push", daemon=True).start()
+            except Exception as _e:
+                traceback.print_exc()
+                self._avlog("применение: ОШИБКА " + repr(_e)[:200])
+                self.set_conn("Не удалось открыть фото", "bad")
+                self._show_error_popup(_e)
             return
         self._set_avatar_photo_pc(path)
 
@@ -743,76 +784,6 @@ class DrawerMixin:
         threading.Thread(target=self._avatar_convert_worker,
                          args=(str(path),),
                          name="hy-avatar-conv", daemon=True).start()
-
-    def _avatar_apply_worker(self, path):
-        """v3.5.72: фоновый поток — чтение фото, java-конверт, шифрование,
-        запись, cfg. Никакого UI отсюда напрямую не трогаем, только
-        Clock.schedule_once (он потокобезопасен)."""
-        try:
-            self._avlog("применение: конверт Java (фоновый поток)")
-            data = avatar_convert_android(path, log=self._avlog)
-            self._avlog("применение: пишу enc-файл")
-            write_enc_file(AVATAR_PATH, data)
-            cfg = load_json(CONFIG_PATH, {})
-            cfg["avatar_photo"] = True
-            cfg["avatar_gif"] = False
-            save_json(CONFIG_PATH, cfg)
-            self._avlog("применение: сохранено, текстура — на UI-потоке")
-            Clock.schedule_once(
-                lambda dt: self._avatar_finish_ui(data), 0)
-        except Exception as _e:
-            traceback.print_exc()
-            self._avlog("применение: ОШИБКА " + repr(_e)[:200])
-            Clock.schedule_once(
-                lambda dt: self._avatar_fail_ui(_e), 0)
-        finally:
-            # v3.5.73: поток трогал pyjnius (конверт + зеркала логов через
-            # MediaStore). По докам pyjnius поток ОБЯЗАН вызвать detach()
-            # перед выходом — иначе нативный краш «native thread exited
-            # without detaching» (pyjnius #107): приложение вылетает уже
-            # ПОСЛЕ успешной установки. Именно это было в v3.5.72.
-            try:
-                import jnius
-                jnius.detach()
-            except Exception:
-                pass
-
-    def _avatar_finish_ui(self, data):
-        """v3.5.72: UI-финал — только текстура + виджеты (быстрые операции)."""
-        try:
-            self._my_avatar = avatar_texture_from_jpeg(data,
-                                                       log=self._avlog)
-        except Exception as _e:
-            traceback.print_exc()
-            self._avlog("применение: ОШИБКА текстуры " + repr(_e)[:200])
-            self._avatar_fail_ui(_e)
-            return
-        try:
-            self.close_modal()
-        except Exception:
-            traceback.print_exc()
-        try:
-            self._apply_my_avatar_widgets()
-        except Exception:
-            traceback.print_exc()
-        self.set_conn("Фото установлено", "ok")
-        self._avlog("применение: готово")
-
-        def _push_bg():
-            try:
-                self.backend.push_my_prof()
-            except Exception:
-                pass
-        threading.Thread(target=_push_bg,
-                         name="hy-prof-push", daemon=True).start()
-
-    def _avatar_fail_ui(self, err):
-        """v3.5.72: ошибка применения фото — статус + окно с текстом."""
-        try:
-            self.set_conn("Не удалось открыть фото", "bad")
-        except Exception:
-            pass
-        self._show_error_popup(err)
 
     def _avatar_convert_worker(self, path):
         try:
