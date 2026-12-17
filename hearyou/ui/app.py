@@ -779,6 +779,29 @@ def main():
         except Exception:
             pass
 
+    # v3.5.83: называем виновника остановки loop. stopTouchApp вызывается
+    # динамически (from kivy.base import stopTouchApp внутри функций kivy),
+    # поэтому подмена атрибута модуля срабатывает. Единственный тихий путь
+    # без stopTouchApp — «app_terminating» (SDL_APP_TERMINATING), его видно
+    # по крошке «App.run() ВЕРНУЛСЯ» без предшествующего «stopTouchApp».
+    try:
+        import kivy.base as _kb
+
+        _orig_stop = _kb.stopTouchApp
+
+        def _logged_stop(*a, **k):
+            try:
+                debug_log("hearyou_error.txt",
+                          "stopTouchApp вызван из:\n"
+                          + "".join(traceback.format_stack()[:-1]))
+            except Exception:
+                pass
+            return _orig_stop(*a, **k)
+
+        _kb.stopTouchApp = _logged_stop
+    except Exception:
+        pass
+    debug_log("hearyou_error.txt", "=== App.run() стартует ===")
     try:
         HearyouApp().run()
     except BaseException:
@@ -794,3 +817,23 @@ def main():
         try:
             input("[Нажми Enter чтобы закрыть] ")
         except Exception:            pass
+    debug_log("hearyou_error.txt",
+              "=== App.run() ВЕРНУЛСЯ (EventLoop остановлен) ===")
+    # v3.5.83: НЕ даём интерпретатору финализироваться. Дамп краша v3.5.82
+    # показал точный механизм «вылета при закрытии»: EventLoop.quit →
+    # App.run() вернулся → CPython финализируется → ещё живое событие тапа
+    # доходит до PyGILState_Ensure → take_gil видит tstate_must_exit →
+    # PyThread_exit_thread → pthread_exit → TLS-деструктор libSDL2 зовёт
+    # DetachCurrentThread на Java-потоке с живыми Java-кадрами → ART SIGABRT
+    # «attempting to detach while still running code» → системный диалог
+    # «приложение вылетело» при КАЖДОМ закрытии. Блокирующий сон держит
+    # main-поток живым: активити уже доуничтожается своим ходом, процесс
+    # остаётся кэшированным и убирается системой без краша.
+    try:
+        from kivy.utils import platform as _pf
+        if _pf == "android":
+            import time as _t
+            while True:
+                _t.sleep(60)
+    except Exception:
+        pass
