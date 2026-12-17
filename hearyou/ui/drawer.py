@@ -45,12 +45,18 @@ class DrawerMixin:
         молча писалась в статус-строку, которую никто не видит (жалоба:
         «жму Выбрать — и ничего не происходит»)."""
         try:
+            from kivy.core.window import Window
+            _w = Window.width - dp(60)
+        except Exception:
+            _w = dp(280)
+        try:
             from kivy.uix.popup import Popup
             from kivy.uix.label import Label
-            txt = "Не удалось открыть фото:\n" + repr(err)[:400]
-            Popup(title="Фото не установлено",
-                  content=Label(text=txt, halign="left", valign="top"),
-                  size_hint=(0.9, 0.6)).open()
+            txt = "Не удалось открыть фото:\n" + repr(err)[:600]
+            lbl = Label(text=txt, halign="left", valign="top",
+                        text_size=(_w, None))
+            Popup(title="Фото не установлено", content=lbl,
+                  size_hint=(0.95, None), height=dp(220)).open()
         except Exception:
             pass
 
