@@ -1054,52 +1054,25 @@ def avatar_texture_from_jpeg(data, log=None):
     на устройстве владельца оба C-декодера (PIL и SDL_image/CoreImage) роняют
     процесс нативно (v3.5.71), а PIL к тому же декодирует PNG/скриншоты в
     полном разрешении — draft не работает — отсюда «зависает и вылетает» на
-    «Выбрать» в 3.5.74-3.5.75. PIL остался запасным, CoreImage на Android
-    больше не вызывается нигде.
+    «Выбрать» в 3.5.74-3.5.75. CoreImage на Android больше не вызывается нигде.
+    v3.5.77: PIL-запасной убран полностью — на устройстве владельца PIL роняет процесс
+    нативно, а нативный краш try/except не ловит: запасной декодер, который сам
+    умеет убивать приложение, — не запасной. На Android остаётся ровно один
+    декодер — java (BitmapFactory+GL).
     На ПК — как было: PIL → RGBA → Texture."""
     import io as _io
     if ON_ANDROID:
         try:
             return avatar_texture_java(data, log=log)
         except Exception as _e:
+            # v3.5.77: запасных декодеров нет — PIL на устройстве владельца
+            # роняет процесс нативно, try/except это не ловит.
             if log:
                 try:
-                    log("tex: java упал (%r) — пробую PIL" % (_e,))
+                    log("tex: java упал (%r) — без запасных декодеров" % (_e,))
                 except Exception:
                     pass
-        try:
-            from kivy.graphics.texture import Texture
-            import PIL.Image as _PImage
-            im = _PImage.open(_io.BytesIO(data))
-            try:
-                # JPEG декодируется сразу уменьшенным (аналог inSampleSize)
-                im.draft("RGB", (512, 512))
-            except Exception:
-                pass
-            im.load()
-            im = im.convert("RGBA")
-            tex = Texture.create(size=im.size)
-            tex.blit_buffer(im.tobytes(), colorfmt="rgba", bufferfmt="ubyte")
-
-            class _StaticAv(object):
-                anim_available = False
-                def bind(self, *a, **k):
-                    pass
-            sh = _StaticAv()
-            sh.texture = tex
-            if log:
-                try:
-                    log("tex: PIL ok %s" % (im.size,))
-                except Exception:
-                    pass
-            return sh
-        except Exception as _e:
-            if log:
-                try:
-                    log("tex: PIL упал (%r) — текстуры нет" % (_e,))
-                except Exception:
-                    pass
-        raise RuntimeError("текстура аватарки не создалась (java и PIL)")
+            raise RuntimeError("текстура аватарки не создалась (java)")
     from kivy.graphics.texture import Texture
     import PIL.Image as _PImage
     im = _PImage.open(_io.BytesIO(data))

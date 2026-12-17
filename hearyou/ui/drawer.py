@@ -32,7 +32,7 @@ from hearyou.design import (AV_COLORS, AnimatedAvatar, BG, FIELD, GRAY_BTN,
                             TXT, TXT_MUTED, _avatar_gif, _avatar_square_jpeg,
                             avatar_convert_android, avatar_label,
                             avatar_read_bytes, avatar_texture_from_jpeg,
-                            card_bg, divider,
+                            avatar_texture_java, card_bg, divider,
                             hint_label, icon_button, nick_color, photo_avatar,
                             status_label, styled_button, styled_input)
 class DrawerMixin:
@@ -975,9 +975,11 @@ class DrawerMixin:
                     with open(p, "wb") as f:
                         f.write(raw)
                 if ON_ANDROID:
-                    # v3.5.67: на телефоне БЕЗ Pillow — системный декодер,
-                    # статичный первый кадр
-                    core = CoreImage(p, nocache=True)
+                    # v3.5.77: на телефоне БЕЗ CoreImage/SDL_image и БЕЗ Pillow —
+                    # первый кадр GIF декодирует BitmapFactory (как у видеокружков)
+                    with open(p, "rb") as f:
+                        _raw = f.read()
+                    core = avatar_texture_java(_raw)
                 else:
                     # v3.5.66: свой плеер кадров (PIL + Texture.blit_buffer)
                     from PIL import Image as _PI
