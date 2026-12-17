@@ -166,6 +166,16 @@ def _dump_native_crash_trace():
                             _f.write(_block)
                 except Exception:
                     pass
+            # v3.5.81: зеркало дампа через MediaStore.Downloads. Прямой путь
+            # Download/hearyou_logs на Android 11+ (scoped storage) молча не
+            # пишется, а Android/data проводники не показывают — поэтому
+            # «никакого лога нет». ms_append кладёт файл в Download/
+            # hearyou_logs БЕЗ разрешений, виден любым проводником и по USB.
+            try:
+                from hearyou import andstore as _as3
+                _as3.ms_append("hearyou_crash.txt", _block)
+            except Exception:
+                pass
         except Exception:
             pass
     except Exception:
