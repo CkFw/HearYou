@@ -91,6 +91,86 @@ except Exception:
     pass
 
 
+# v3.5.79: официальная семантика Android (source.android.com/docs/core/tests/debug):
+# при НАТИВНОМ краше система сама пишет базовый дамп в logcat — сигнал (SIGSEGV/
+# SIGABRT), fault addr и бэктрейс с именами .so-библиотек, в буфер crash (тег DEBUG)
+# и в main (тег F libc). Python-оий try/except этот краш не ловит, faulthandler
+# пишет только питоновские кадры (hearyou_native.txt), поэтому ИМЯ библиотеки, в
+# которой умер процесс, достаётся только из logcat ПРЕДЫДУЩЕГО запуска. Вытаскиваем
+# эти строки при старте и приклеиваем в hearyou_avatar_log.txt — его хвост с v3.5.73
+# показывается в окне ошибки, так что имя библиотеки-убийцы видно прямо в попапе
+# и в файле, который реально отправляют с телефона.
+def _dump_native_crash_trace():
+    try:
+        import subprocess as _sp
+        import re as _re
+        _chunks = []
+        for _cmd in (["logcat", "-d", "-b", "crash", "-t", "400"],
+                     ["logcat", "-d", "-t", "2500"]):
+            try:
+                _chunks.append(_sp.run(_cmd, stdout=_sp.PIPE,
+                                       stderr=_sp.DEVNULL,
+                                       timeout=6).stdout.decode("utf-8",
+                                                                "replace"))
+            except Exception:
+                pass
+        _pat = _re.compile(r"Fatal signal|SIGSEGV|SIGABRT|SIGBUS|SIGILL"
+                           r"|F DEBUG|FATAL EXCEPTION|>>> "
+                           r"|Build fingerprint|Abort message|backtrace:")
+        _lines, _seen = [], set()
+        for _txt in _chunks:
+            for _ln in _txt.splitlines():
+                if _pat.search(_ln) and _ln not in _seen:
+                    _seen.add(_ln)
+                    _lines.append(_ln)
+        if not _lines:
+            return
+        try:
+            _v = _V
+        except Exception:
+            _v = "?"
+        _block = ("\n=== нативный краш ПРЕДЫДУЩЕГО запуска (вытащен из logcat "
+                  "при старте, v" + _v + ") ===\n"
+                  + "\n".join(_lines[-120:])
+                  + "\n=== конец дампа нативного краша ===\n")
+        try:
+            from hearyou.common import DATA_HOME as _DH3
+            _targets = [os.path.join(_DH3, "hearyou_avatar_log.txt"),
+                        os.path.join(_DH3, "hearyou_crash.txt")]
+            try:
+                from hearyou.common import LOG_MIRROR_DIR as _LMD3, \
+                    _LOG_MIRROR_ON as _LON3
+                if _LON3:
+                    _targets.append(os.path.join(_LMD3, "hearyou_crash.txt"))
+                    _targets.append(os.path.join(
+                        "/storage/emulated/0/Android/data/org.hearyou.hearyou"
+                        "/files/hearyou_logs", "hearyou_crash.txt"))
+            except Exception:
+                pass
+            for _i, _t in enumerate(_targets):
+                try:
+                    if _i == 0:
+                        with open(_t, "a", encoding="utf-8",
+                                  errors="replace") as _f:
+                            _f.write(_block)
+                    else:
+                        with open(_t, "w", encoding="utf-8",
+                                  errors="replace") as _f:
+                            _f.write(_block)
+                except Exception:
+                    pass
+        except Exception:
+            pass
+    except Exception:
+        pass
+
+
+try:
+    _dump_native_crash_trace()
+except Exception:
+    pass
+
+
 def _android_request_permissions():
     # v3.5.39: Android 6.0+ — опасные разрешения запрашиваются в рантайме.
     # В манифесте их мало: без запроса AudioRecord.getState() != 1 (не работает
