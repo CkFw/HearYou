@@ -40,6 +40,20 @@ class DrawerMixin:
         видно, на каком шаге зависло/упало, если такое повторится."""
         debug_log("hearyou_avatar_log.txt", msg)
 
+    def _show_error_popup(self, err):
+        """v3.5.69: ошибка фото — всплывающее окно с текстом. Раньше ошибка
+        молча писалась в статус-строку, которую никто не видит (жалоба:
+        «жму Выбрать — и ничего не происходит»)."""
+        try:
+            from kivy.uix.popup import Popup
+            from kivy.uix.label import Label
+            txt = "Не удалось открыть фото:\n" + repr(err)[:400]
+            Popup(title="Фото не установлено",
+                  content=Label(text=txt, halign="left", valign="top"),
+                  size_hint=(0.9, 0.6)).open()
+        except Exception:
+            pass
+
     def _build_sidebar(self, root, phone):
         """v2.9.0: панель чатов. ПК — всегда видна слева (280dp),
         телефон — отдельный экран на всю ширину."""
@@ -643,8 +657,10 @@ class DrawerMixin:
     def _pick_avatar_file(self, fc):
         sel = list(getattr(fc, "selection", []) or [])
         if not sel:
-            self.set_conn("Файл не выбран", "warn")
+            self.set_conn("Сначала тапни по файлу в списке", "warn")
+            self._avlog("выбор: нажали Выбрать, но файл не отмечен")
             return
+        self._avlog("выбран файл: " + str(sel[0]))
         self._set_avatar_photo(sel[0])
 
     def _set_avatar_photo(self, path):
@@ -656,6 +672,13 @@ class DrawerMixin:
             # стабильные вылеты). Отличие от 3.5.38 одно: конверт не PIL
             # (его сборка в APK падала нативно), а родной Java-декодер.
             try:
+                try:
+                    _sz = os.path.getsize(str(path))
+                except Exception:
+                    _sz = -1
+                self._avlog("применение: файл %s (%d байт)"
+                            % (str(path)[-80:], _sz))
+                self.set_conn("Обрабатываю фото…", "")
                 self._avlog("применение: конверт Java (без Pillow), синхронно")
                 data = avatar_convert_android(str(path), log=self._avlog)
                 self._avlog("применение: пишу enc-файл")
@@ -686,10 +709,11 @@ class DrawerMixin:
                 # сеть — всё ещё не на UI-потоке (v3.5.58)
                 threading.Thread(target=_push_bg,
                                  name="hy-prof-push", daemon=True).start()
-            except Exception:
+            except Exception as _e:
                 traceback.print_exc()
-                self._avlog("применение: ОШИБКА (см. hearyou_error.txt)")
+                self._avlog("применение: ОШИБКА " + repr(_e)[:200])
                 self.set_conn("Не удалось открыть фото", "bad")
+                self._show_error_popup(_e)
             return
         # v3.5.57: конвертация (Pillow) ушла в фоновый поток — большое фото на
         # UI-потоке подвешивало приложение (на телефоне выглядело как «зависло»)
