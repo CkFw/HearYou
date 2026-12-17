@@ -105,7 +105,7 @@ def _dump_native_crash_trace():
         import subprocess as _sp
         import re as _re
         _chunks = []
-        for _cmd in (["logcat", "-d", "-b", "crash", "-t", "400"],
+        for _cmd in (["logcat", "-d", "-b", "crash", "-t", "8000"],
                      ["logcat", "-d", "-t", "2500"]):
             try:
                 _chunks.append(_sp.run(_cmd, stdout=_sp.PIPE,
@@ -131,7 +131,14 @@ def _dump_native_crash_trace():
             _v = "?"
         _block = ("\n=== нативный краш ПРЕДЫДУЩЕГО запуска (вытащен из logcat "
                   "при старте, v" + _v + ") ===\n"
-                  + "\n".join(_lines[-120:])
+                  # v3.5.80: дамп пишется ЦЕЛИКОМ. Раньше брался хвост
+                  # _lines[-120:] — а смысл всей выкладки в её ГОЛОВЕ:
+                  # «Fatal signal», «Abort message», «>>> pid … >>>» и кадры
+                  # #00-#20, где видно имя библиотеки-убийцы. Тумбстоун длиннее
+                  # 120 строк, поэтому в hearyou_crash.txt попадали только
+                  # безымянные «кишки» ART-интерпретатора (кадры #99+), и
+                  # виновника по логу найти было нельзя.
+                  + "\n".join(_lines)
                   + "\n=== конец дампа нативного краша ===\n")
         try:
             from hearyou.common import DATA_HOME as _DH3
