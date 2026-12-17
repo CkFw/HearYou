@@ -648,6 +648,49 @@ class DrawerMixin:
         self._set_avatar_photo(sel[0])
 
     def _set_avatar_photo(self, path):
+        if ON_ANDROID:
+            # v3.5.68: путь ТОЧНО как в рабочей на телефоне v3.5.38 — ВСЁ
+            # синхронно на UI-потоке, без фонового потока и без отложенных
+            # Clock-тиков (worker + schedule_once(_avatar_finish_ui, 1.0)
+            # появились в v3.5.57-v3.5.60, и на телефоне с этого момента
+            # стабильные вылеты). Отличие от 3.5.38 одно: конверт не PIL
+            # (его сборка в APK падала нативно), а родной Java-декодер.
+            try:
+                self._avlog("применение: конверт Java (без Pillow), синхронно")
+                data = avatar_convert_android(str(path), log=self._avlog)
+                self._avlog("применение: пишу enc-файл")
+                write_enc_file(AVATAR_PATH, data)
+                cfg = load_json(CONFIG_PATH, {})
+                cfg["avatar_photo"] = True
+                cfg["avatar_gif"] = False
+                save_json(CONFIG_PATH, cfg)
+                self._avlog("применение: текстура из bytes (CoreImage, путь v3.5.38)")
+                self._my_avatar = CoreImage(io.BytesIO(data),
+                                            ext="jpg", nocache=True)
+                try:
+                    self.close_modal()
+                except Exception:
+                    traceback.print_exc()
+                try:
+                    self._apply_my_avatar_widgets()
+                except Exception:
+                    traceback.print_exc()
+                self.set_conn("Фото установлено", "ok")
+                self._avlog("применение: готово")
+
+                def _push_bg():
+                    try:
+                        self.backend.push_my_prof()
+                    except Exception:
+                        pass
+                # сеть — всё ещё не на UI-потоке (v3.5.58)
+                threading.Thread(target=_push_bg,
+                                 name="hy-prof-push", daemon=True).start()
+            except Exception:
+                traceback.print_exc()
+                self._avlog("применение: ОШИБКА (см. hearyou_error.txt)")
+                self.set_conn("Не удалось открыть фото", "bad")
+            return
         # v3.5.57: конвертация (Pillow) ушла в фоновый поток — большое фото на
         # UI-потоке подвешивало приложение (на телефоне выглядело как «зависло»)
         self.set_conn("Обрабатываю фото…", "")

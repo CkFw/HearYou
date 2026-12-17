@@ -16,7 +16,7 @@ import struct
 import sys
 import threading
 import time
-VERSION = "3.5.67"
+VERSION = "3.5.68"
 
 PROTO = "hearyou/v1"
 NICK_RE = re.compile(r"^[a-z0-9_-]{3,20}$")
@@ -296,8 +296,13 @@ def debug_log(fname, msg):
     когда приложение не запускалось."""
     from time import strftime
     _line = strftime("[%H:%M:%S] ") + str(msg).rstrip() + "\n"
-    _dirs = (DATA_HOME,) if not _LOG_MIRROR_ON else (DATA_HOME, LOG_MIRROR_DIR)
-    for d in _dirs:
+    # v3.5.68: зеркала логов (только Android), по очереди, с кэшем неудач:
+    #  1) прямой путь Download/hearyou_logs (Android 10 и ниже, legacy storage);
+    #  2) MediaStore.Downloads (Android 10+, без разрешений, видно в проводнике);
+    #  3) Android/data/org.hearyou.hearyou/files/hearyou_logs — ВСЕГДА доступен
+    #     приложению и виден с ПК по USB.
+    global _MIRROR_FAILS
+    for d in (DATA_HOME,) + _mirror_dirs():
         try:
             p = os.path.join(d, fname)
             try:
@@ -305,12 +310,35 @@ def debug_log(fname, msg):
                     os.remove(p)
             except Exception:
                 pass
-            if d == LOG_MIRROR_DIR and not os.path.isdir(d):
+            if d != DATA_HOME and not os.path.isdir(d):
                 os.makedirs(d)
             with open(p, "a", encoding="utf-8") as f:
                 f.write(_line)
+            _MIRROR_FAILS[d] = False
+        except Exception:
+            _MIRROR_FAILS[d] = True
+    if _LOG_MIRROR_ON:
+        try:
+            from hearyou import andstore
+            andstore.ms_append(fname, _line)
         except Exception:
             pass
+
+
+_MIRROR_FAILS = {}
+
+
+def _mirror_dirs():
+    """v3.5.68: внешние папки-зеркала (Android; зафейлившиеся не повторяем)."""
+    if not _LOG_MIRROR_ON:
+        return ()
+    out = []
+    if not _MIRROR_FAILS.get(LOG_MIRROR_DIR):
+        out.append(LOG_MIRROR_DIR)
+    ad = "/storage/emulated/0/Android/data/org.hearyou.hearyou/files/hearyou_logs"
+    if not _MIRROR_FAILS.get(ad):
+        out.append(ad)
+    return tuple(out)
 
 
 def load_json(path, default):
