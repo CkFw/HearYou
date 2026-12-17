@@ -954,18 +954,88 @@ def avatar_convert_android(path, size=256, quality=85, log=None):
             pass
 
 
-def avatar_texture_from_jpeg(data):
+def avatar_texture_java(data, size=256, log=None):
+    """v3.5.71: текстура JPEG на Android ЦЕЛИКОМ java-декодером + GL-текстура,
+    БЕЗ SDL_image (нативный декодер внутри CoreImage) и БЕЗ Pillow. На устройстве
+    владельца оба C-декодера стабильно роняли процесс: вылет при «Выбрать»
+    (v3.5.70 — упало именно в CoreImage сразу после починки Options) и вылет-по-
+    кругу на старте (тот же CoreImage в _load_my_avatar). Путь: BitmapFactory
+    (bounds → inSampleSize → decode) → центр-кроп + resize на java →
+    copyPixelsToBuffer → Texture.create+blit_buffer. GL-текстуры из уже
+    декодированных пикселей на Android работают (кружки/камера в audio.py)."""
+    def _l(m):
+        if log:
+            try:
+                log(m)
+            except Exception:
+                pass
+    from hearyou.audio import _jni
+    autoclass, _ja = _jni()
+    BitmapFactory = autoclass("android.graphics.BitmapFactory")
+    BmOptions = autoclass("android.graphics.BitmapFactory$Options")
+    Bitmap = autoclass("android.graphics.Bitmap")
+    _l("tex-java: pyjnius ок, %d байт" % len(data))
+    opts = BmOptions()
+    opts.inJustDecodeBounds = True
+    BitmapFactory.decodeByteArray(data, 0, len(data), opts)
+    w = int(opts.outWidth or 0)
+    h = int(opts.outHeight or 0)
+    if w <= 0 or h <= 0:
+        raise RuntimeError("java-декодер не понял файл (%d байт)" % len(data))
+    sample = 1
+    while max(w, h) // sample > size * 2:
+        sample *= 2
+    _l("tex-java: %dx%d, sample=%d" % (w, h, sample))
+    opts2 = BmOptions()
+    opts2.inSampleSize = sample
+    bm = BitmapFactory.decodeByteArray(data, 0, len(data), opts2)
+    if bm is None:
+        raise RuntimeError("java-декодер вернул пусто")
+    try:
+        bw = int(bm.getWidth())
+        bh = int(bm.getHeight())
+        side = min(bw, bh)
+        sq = Bitmap.createBitmap(bm, (bw - side) // 2, (bh - side) // 2,
+                                 side, side)
+        out = Bitmap.createScaledBitmap(sq, size, size, True)
+        n = size * size * 4
+        ByteBuffer = autoclass("java.nio.ByteBuffer")
+        bb = ByteBuffer.allocate(n)
+        out.copyPixelsToBuffer(bb)
+        try:
+            pixels = bytes(bb.array())
+        except Exception:
+            Arrays = autoclass("java.util.Arrays")
+            pixels = bytes(Arrays.copyOf(bb.array(), n))
+        _l("tex-java: пиксели %d/%d байт" % (len(pixels), n))
+        if len(pixels) < n:
+            raise RuntimeError("java: буфер пикселей неполный")
+        from kivy.graphics.texture import Texture
+        tex = Texture.create(size=(size, size))
+        tex.blit_buffer(pixels[:n], colorfmt="rgba", bufferfmt="ubyte")
+        _l("tex-java: текстура готова")
+        class _StaticAv(object):
+            anim_available = False
+            def bind(self, *a, **k):
+                pass
+        sh = _StaticAv()
+        sh.texture = tex
+        return sh
+    finally:
+        try:
+            bm.recycle()
+        except Exception:
+            pass
+
+
+def avatar_texture_from_jpeg(data, log=None):
     """v3.5.65: текстура из JPEG-байтов МИМО системного декодера (SDL_image).
-    PIL декодирует JPEG в RGBA-байты, Texture.create+blit_buffer грузит их в GL
-    напрямую. Возвращает объект-имитацию CoreImage с атрибутом .texture (для
-    photo_avatar): анимации нет, bind не нужен. Если PIL/Texture упали — исключение,
-    вызывающий сам решает, что делать."""
+    v3.5.71: на Android — ТОЛЬКО java+GL (avatar_texture_java); CoreImage
+    (SDL_image) больше не трогаем — нативный краш на устройстве владельца.
+    На ПК — как было: PIL → RGBA → Texture."""
     import io as _io
     if ON_ANDROID:
-        # v3.5.67: на телефоне БЕЗ Pillow — системный декодер из bytes, ТОТ САМЫЙ
-        # путь, который работал на телефоне в v1.0.0 и в v3.5.63
-        from kivy.core.image import Image as CoreImage
-        return CoreImage(_io.BytesIO(data), ext="jpg", nocache=True)
+        return avatar_texture_java(data, log=log)
     from kivy.graphics.texture import Texture
     import PIL.Image as _PImage
     im = _PImage.open(_io.BytesIO(data))

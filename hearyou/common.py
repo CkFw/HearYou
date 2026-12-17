@@ -16,7 +16,7 @@ import struct
 import sys
 import threading
 import time
-VERSION = "3.5.70"
+VERSION = "3.5.71"
 
 PROTO = "hearyou/v1"
 NICK_RE = re.compile(r"^[a-z0-9_-]{3,20}$")
@@ -119,6 +119,10 @@ AVATAR_TEX_PATH = os.path.join(DATA_HOME, "hearyou_avatar_tex.jpg")
 # v3.5.56: plaintext-кэш GIF-аватара рядом с данными — Kivy крутит анимацию
 # только из реального файла (BytesIO для GIF-лоадера не работает)
 AVATAR_GIF_PATH = os.path.join(DATA_HOME, "hearyou_avatar_anim.gif")
+# v3.5.71: маркер «идёт загрузка аватарки при старте». Если приложение умерло
+# ПРИ загрузке (native-краш try/except не ловит), маркер остаётся — на следующем
+# старте аватарка отключается, чтобы приложение вообще запустилось.
+AVATAR_LOAD_MARKER = os.path.join(DATA_HOME, "hearyou_avload.marker")
 HISTORY_PATH = os.path.join(DATA_HOME, "hearyou_history.json")
 HISTORY_DIR = os.path.join(DATA_HOME, "hearyou_history")
 HISTORY_DB = os.path.join(DATA_HOME, "hearyou_history.db")   # v3.5.5

@@ -160,6 +160,20 @@ class HearyouApp(RegScreenMixin, ChatScreenMixin, DrawerMixin, ChatViewMixin,
                 self._load_my_avatar()
         except Exception:
             self._my_avatar = None
+        # v3.5.71: страховка — если маркер загрузки аватарки ещё жив через 10 с
+        # после старта (значит, до загрузчика дело не дошло или аварийный запуск),
+        # убираем его, чтобы он не сработал при следующем старте.
+        try:
+            from hearyou.common import AVATAR_LOAD_MARKER as _AVM
+            def _clear_av_marker(_dt):
+                try:
+                    if os.path.isfile(_AVM):
+                        os.remove(_AVM)
+                except Exception:
+                    pass
+            Clock.schedule_once(_clear_av_marker, 10)
+        except Exception:
+            pass
         self.my_id = ""
         self.my_port = 0
         self.my_addr = ""
