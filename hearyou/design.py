@@ -1050,13 +1050,23 @@ def avatar_texture_java(data, size=256, log=None):
 def avatar_texture_from_jpeg(data, log=None):
     """v3.5.65: текстура из JPEG-байтов МИМО системного декодера (SDL_image).
     v3.5.71: на Android — java+GL (avatar_texture_java).
-    v3.5.73: на Android ПЕРВЫМ — PIL+GL (видео-звонки так работают).
-    v3.5.74: порядок на Android — PIL (draft, доказан видео-звонками) →
-    CoreImage из памяти (ИМЕННО так работала аватарка в v3.5.38 на телефоне
-    владельца, когда PIL в APK ещё не было) → java (запасной).
+    v3.5.76: на Android ПЕРВЫМ — java (BitmapFactory+GL, как у видеокружков):
+    на устройстве владельца оба C-декодера (PIL и SDL_image/CoreImage) роняют
+    процесс нативно (v3.5.71), а PIL к тому же декодирует PNG/скриншоты в
+    полном разрешении — draft не работает — отсюда «зависает и вылетает» на
+    «Выбрать» в 3.5.74-3.5.75. PIL остался запасным, CoreImage на Android
+    больше не вызывается нигде.
     На ПК — как было: PIL → RGBA → Texture."""
     import io as _io
     if ON_ANDROID:
+        try:
+            return avatar_texture_java(data, log=log)
+        except Exception as _e:
+            if log:
+                try:
+                    log("tex: java упал (%r) — пробую PIL" % (_e,))
+                except Exception:
+                    pass
         try:
             from kivy.graphics.texture import Texture
             import PIL.Image as _PImage
@@ -1086,33 +1096,10 @@ def avatar_texture_from_jpeg(data, log=None):
         except Exception as _e:
             if log:
                 try:
-                    log("tex: PIL упал (%r) — пробую CoreImage (3.5.38)" % (_e,))
+                    log("tex: PIL упал (%r) — текстуры нет" % (_e,))
                 except Exception:
                     pass
-        try:
-            from kivy.core.image import Image as _CoreImage
-            ci = _CoreImage(_io.BytesIO(data), ext="jpg", nocache=True)
-            tex = ci.texture
-
-            class _StaticAv2(object):
-                anim_available = False
-                def bind(self, *a, **k):
-                    pass
-            sh = _StaticAv2()
-            sh.texture = tex
-            if log:
-                try:
-                    log("tex: CoreImage ok %s" % (ci.size,))
-                except Exception:
-                    pass
-            return sh
-        except Exception as _e:
-            if log:
-                try:
-                    log("tex: CoreImage упал (%r) — пробую java" % (_e,))
-                except Exception:
-                    pass
-            return avatar_texture_java(data, log=log)
+        raise RuntimeError("текстура аватарки не создалась (java и PIL)")
     from kivy.graphics.texture import Texture
     import PIL.Image as _PImage
     im = _PImage.open(_io.BytesIO(data))
