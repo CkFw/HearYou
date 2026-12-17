@@ -1030,12 +1030,22 @@ def avatar_texture_java(data, size=256, log=None):
 
 def avatar_texture_from_jpeg(data, log=None):
     """v3.5.65: текстура из JPEG-байтов МИМО системного декодера (SDL_image).
-    v3.5.71: на Android — ТОЛЬКО java+GL (avatar_texture_java); CoreImage
-    (SDL_image) больше не трогаем — нативный краш на устройстве владельца.
+    v3.5.71: на Android — сначала java+GL (avatar_texture_java); CoreImage
+    (SDL_image) не трогаем — нативный краш на устройстве владельца.
+    v3.5.72: если java-путь не смог — фолбэк PIL+GL. PIL на устройстве
+    владельца доказанно работает: видео-звонки (call_ui) декодируют кадры
+    именно PIL'ом и показываются нормально.
     На ПК — как было: PIL → RGBA → Texture."""
     import io as _io
     if ON_ANDROID:
-        return avatar_texture_java(data, log=log)
+        try:
+            return avatar_texture_java(data, log=log)
+        except Exception as _e:
+            if log:
+                try:
+                    log("tex: java-путь упал (%r) — пробую PIL" % (_e,))
+                except Exception:
+                    pass
     from kivy.graphics.texture import Texture
     import PIL.Image as _PImage
     im = _PImage.open(_io.BytesIO(data))
