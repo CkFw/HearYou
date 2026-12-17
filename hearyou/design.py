@@ -782,8 +782,10 @@ def avatar_convert_android(path, size=256, quality=85, log=None):
     валила процесс нативно на телефоне владельца: мгновенная смерть сразу
     после выбора любого фото/GIF, без логов и трейсбеков, ава не записывалась
     (v3.5.56-v3.5.66). На ПК Pillow работает — там он и остался.
-    BitmapFactory.decodeFile + inSampleSize декодирует СРАЗУ уменьшенно
-    (аналог draft() у PIL, RAM — десятки КБ), поворот по EXIF, центр-кроп,
+    BitmapFactory.decodeByteArray + inSampleSize декодирует СРАЗУ уменьшенно
+    (аналог draft() у PIL, RAM — десятки КБ; v3.5.69: файл сначала читается в
+    память тремя фолбэками — python open / java FileInputStream / MediaStore, т.к. на
+    Android 10+ прямой путь к чужому файлу читать нельзя), поворот по EXIF, центр-кроп,
     ресайз, JPEG. GIF декодируется в ПЕРВЫЙ кадр (анимация аватарки на
     телефоне отключена — она тоже жила на PIL). Тот же Java-путь, что у
     кружочков (audio.py), которые на телефоне работают. Возвращает bytes."""
@@ -800,12 +802,102 @@ def avatar_convert_android(path, size=256, quality=85, log=None):
     Bitmap = autoclass("android.graphics.Bitmap")
     Matrix = autoclass("android.graphics.Matrix")
     ByteArrayOutputStream = autoclass("java.io.ByteArrayOutputStream")
-    # поворот из EXIF (framework-класс, есть на любом Android)
+    # v3.5.69: НАЙДЕНА ПРИЧИНА «ничего не происходит» в v3.5.68. На Android 10+
+    # (scoped storage) чтение ЧУЖОГО файла по прямому пути /storage/emulated/0/*
+    # запрещено: decodeFile молча возвращает null, ошибка глоталась выше, и
+    # выглядело это как «нажал Выбрать — и тишина». Читаем файл В ПАМЯТЬ тремя
+    # способами по очереди, декодируем уже из памяти (decodeByteArray).
+    raw = None
+    try:
+        with open(str(path), "rb") as f:
+            raw = f.read()
+        _l("чтение: python open — ок, %d байт" % len(raw))
+    except Exception as _e:
+        _l("чтение: python open упал: " + repr(_e)[:100])
+    if not raw:
+        try:
+            FileInputStream = autoclass("java.io.FileInputStream")
+            fis = FileInputStream(str(path))
+            try:
+                bos = ByteArrayOutputStream()
+                _buf = None
+                try:
+                    if _ja is not None:
+                        _buf = _ja("b")(65536)
+                except Exception:
+                    _buf = None
+                if _buf is None:
+                    _Refl = autoclass("java.lang.reflect.Array")
+                    _ByteCls = autoclass("java.lang.Byte").TYPE
+                    _buf = _Refl.newInstance(_ByteCls, 65536)
+                while True:
+                    n = int(fis.read(_buf))
+                    if n <= 0:
+                        break
+                    bos.write(_buf, 0, n)
+                raw = bytes(bos.toByteArray())
+            finally:
+                try:
+                    fis.close()
+                except Exception:
+                    pass
+            _l("чтение: java FileInputStream — ок, %d байт" % len(raw))
+        except Exception as _e:
+            _l("чтение: java FileInputStream упал: " + repr(_e)[:100])
+    if not raw:
+        # последний путь — MediaStore по точному _data (прав на путь не требует)
+        try:
+            act = autoclass("org.kivy.android.PythonActivity").mActivity
+            cr = act.getContentResolver()
+            Uri = autoclass("android.net.Uri")
+            u = Uri.parse("content://media/external/images/media")
+            cur = cr.query(u, ["_id"], "_data=?", [str(path)], None)
+            if cur is not None:
+                got_id = None
+                if cur.moveToFirst():
+                    got_id = cur.getLong(cur.getColumnIndex("_id"))
+                cur.close()
+                if got_id is not None:
+                    ContentUris = autoclass("android.content.ContentUris")
+                    uri2 = ContentUris.withAppendedId(u, got_id)
+                    ins = cr.openInputStream(uri2)
+                    try:
+                        bos = ByteArrayOutputStream()
+                        _buf = None
+                        try:
+                            if _ja is not None:
+                                _buf = _ja("b")(65536)
+                        except Exception:
+                            _buf = None
+                        if _buf is None:
+                            _Refl = autoclass("java.lang.reflect.Array")
+                            _ByteCls = autoclass("java.lang.Byte").TYPE
+                            _buf = _Refl.newInstance(_ByteCls, 65536)
+                        while True:
+                            n = int(ins.read(_buf))
+                            if n <= 0:
+                                break
+                            bos.write(_buf, 0, n)
+                        raw = bytes(bos.toByteArray())
+                    finally:
+                        try:
+                            ins.close()
+                        except Exception:
+                            pass
+            _l("чтение: MediaStore — %s"
+               % ("ок, %d байт" % len(raw) if raw else "не нашёл"))
+        except Exception as _e:
+            _l("чтение: MediaStore упал: " + repr(_e)[:100])
+    if not raw or len(raw) < 16:
+        raise RuntimeError("фото не читается ни одним способом (%s)"
+                           % str(path)[-60:])
+    # поворот из EXIF — тоже из памяти (InputStream-конструктор, API 24+)
     rot = 0
     try:
         ExifInterface = autoclass("android.media.ExifInterface")
-        ori = ExifInterface(str(path)).getAttributeInt(
-            ExifInterface.TAG_ORIENTATION, 1)
+        ByteArrayInputStream = autoclass("java.io.ByteArrayInputStream")
+        eis = ExifInterface(ByteArrayInputStream(raw))
+        ori = eis.getAttributeInt(ExifInterface.TAG_ORIENTATION, 1)
         rot = {3: 180, 6: 90, 8: 270}.get(int(ori), 0)
     except Exception:
         rot = 0
@@ -813,18 +905,19 @@ def avatar_convert_android(path, size=256, quality=85, log=None):
     # габариты бесплатно (без декодирования)
     opts = BitmapFactory.Options()
     opts.inJustDecodeBounds = True
-    BitmapFactory.decodeFile(str(path), opts)
+    BitmapFactory.decodeByteArray(raw, 0, len(raw), opts)
     w = int(opts.outWidth or 0)
     h = int(opts.outHeight or 0)
     if w <= 0 or h <= 0:
-        raise RuntimeError("не удалось прочитать фото (%s)" % str(path)[-60:])
+        raise RuntimeError("декодер не понял файл (%d байт, %s)"
+                           % (len(raw), str(path)[-40:]))
     sample = 1
     while max(w, h) // sample > size * 2:
         sample *= 2
     _l("java: %dx%d, sample=%d" % (w, h, sample))
     opts2 = BitmapFactory.Options()
     opts2.inSampleSize = sample
-    bm = BitmapFactory.decodeFile(str(path), opts2)
+    bm = BitmapFactory.decodeByteArray(raw, 0, len(raw), opts2)
     if bm is None:
         raise RuntimeError("декодер вернул пусто")
     try:
