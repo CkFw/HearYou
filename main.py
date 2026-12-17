@@ -23,21 +23,70 @@ except Exception:
 try:
     import faulthandler as _fh_mod
     from hearyou.common import DATA_HOME as _DH, LOG_MIRROR_DIR as _LMD
-    # v3.5.67: файл стека сначала пробуем открыть в Download/hearyou_logs —
-    # оттуда его можно прислать любым проводником, даже когда приложение
-    # не запускается; не вышло — в приватную папку приложения
+    # v3.5.68: файл стека пишем в ПЕРВУЮ доступную внешнюю папку (Download
+    # напрямую / Android/data — виден с ПК по USB); не вышло — в приватную
     _fh_file = None
-    try:
-        if not os.path.isdir(_LMD):
-            os.makedirs(_LMD)
-        _fh_file = open(os.path.join(_LMD, "hearyou_native.txt"), "a",
-                        encoding="utf-8", errors="replace")
-    except Exception:
-        _fh_file = None
+    for _d in (_LMD,
+               "/storage/emulated/0/Android/data/org.hearyou.hearyou/files/"
+               "hearyou_logs", _DH):
+        try:
+            if _d != _DH and not os.path.isdir(_d):
+                os.makedirs(_d)
+            _fh_file = open(os.path.join(_d, "hearyou_native.txt"), "a",
+                            encoding="utf-8", errors="replace")
+            break
+        except Exception:
+            _fh_file = None
     if _fh_file is None:
         _fh_file = open(os.path.join(_DH, "hearyou_native.txt"), "a",
                         encoding="utf-8", errors="replace")
     _fh_mod.enable(_fh_file, all_threads=True)
+except Exception:
+    pass
+
+# v3.5.68: снимок logcat при старте — в системном буфере остаётся нативный
+# краш ПРЕДЫДУЩЕГО запуска (SIGSEGV/SIGABRT с адресами и библиотекой).
+# Пишем в приватную папку и во все внешние зеркала.
+def _dump_logcat_snapshot():
+    try:
+        import subprocess as _sp
+        _out = _sp.run(["logcat", "-d", "-t", "400"], stdout=_sp.PIPE,
+                       stderr=_sp.DEVNULL, timeout=6).stdout.decode(
+                           "utf-8", "replace")
+        if not _out.strip():
+            return
+        from hearyou.common import DATA_HOME as _DH2
+        with open(os.path.join(_DH2, "hearyou_logcat.txt"), "w",
+                  encoding="utf-8", errors="replace") as _f:
+            _f.write(_out[-40000:])
+        try:
+            from hearyou.common import LOG_MIRROR_DIR as _LMD2, _LOG_MIRROR_ON
+            if _LOG_MIRROR_ON:
+                for _d2 in (_LMD2,
+                            "/storage/emulated/0/Android/data/"
+                            "org.hearyou.hearyou/files/hearyou_logs"):
+                    try:
+                        if not os.path.isdir(_d2):
+                            os.makedirs(_d2)
+                        with open(os.path.join(_d2, "hearyou_logcat.txt"),
+                                  "w", encoding="utf-8",
+                                  errors="replace") as _f2:
+                            _f2.write(_out[-40000:])
+                    except Exception:
+                        pass
+                try:
+                    from hearyou import andstore as _as2
+                    _as2.ms_append("hearyou_logcat.txt",
+                                   _out[-4000:])
+                except Exception:
+                    pass
+        except Exception:
+            pass
+    except Exception:
+        pass
+
+try:
+    _dump_logcat_snapshot()
 except Exception:
     pass
 

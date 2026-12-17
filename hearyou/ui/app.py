@@ -325,7 +325,7 @@ class HearyouApp(RegScreenMixin, ChatScreenMixin, DrawerMixin, ChatViewMixin,
         (пишет faulthandler; без него нативный креш не оставляет следов)."""
         parts = []
         for fname in ("hearyou_native.txt", "hearyou_error.txt",
-                      "hearyou_avatar_log.txt"):
+                      "hearyou_avatar_log.txt", "hearyou_logcat.txt"):
             try:
                 with open(os.path.join(DATA_HOME, fname), "r",
                           encoding="utf-8", errors="replace") as f:
