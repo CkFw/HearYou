@@ -52,11 +52,22 @@ class DrawerMixin:
         try:
             from kivy.uix.popup import Popup
             from kivy.uix.label import Label
-            txt = "Не удалось открыть фото:\n" + repr(err)[:600]
+            txt = "Не удалось открыть фото:\n" + repr(err)[:400]
+            # v3.5.73: хвост аватарочного лога прямо в окне — скриншот
+            # этого окна заменяет файл hearyou_avatar_log.txt.
+            try:
+                _lp = os.path.join(DATA_HOME, "hearyou_avatar_log.txt")
+                if os.path.isfile(_lp):
+                    with open(_lp, "r", encoding="utf-8",
+                              errors="replace") as _f:
+                        _tail = _f.read()[-1000:]
+                    txt += "\n\n--- лог (последние строки) ---\n" + _tail
+            except Exception:
+                pass
             lbl = Label(text=txt, halign="left", valign="top",
                         text_size=(_w, None))
             Popup(title="Фото не установлено", content=lbl,
-                  size_hint=(0.95, None), height=dp(220)).open()
+                  size_hint=(0.95, None), height=dp(260)).open()
         except Exception:
             pass
 
@@ -754,6 +765,17 @@ class DrawerMixin:
             self._avlog("применение: ОШИБКА " + repr(_e)[:200])
             Clock.schedule_once(
                 lambda dt: self._avatar_fail_ui(_e), 0)
+        finally:
+            # v3.5.73: поток трогал pyjnius (конверт + зеркала логов через
+            # MediaStore). По докам pyjnius поток ОБЯЗАН вызвать detach()
+            # перед выходом — иначе нативный краш «native thread exited
+            # without detaching» (pyjnius #107): приложение вылетает уже
+            # ПОСЛЕ успешной установки. Именно это было в v3.5.72.
+            try:
+                import jnius
+                jnius.detach()
+            except Exception:
+                pass
 
     def _avatar_finish_ui(self, data):
         """v3.5.72: UI-финал — только текстура + виджеты (быстрые операции)."""

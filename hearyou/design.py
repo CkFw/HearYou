@@ -1030,22 +1030,43 @@ def avatar_texture_java(data, size=256, log=None):
 
 def avatar_texture_from_jpeg(data, log=None):
     """v3.5.65: текстура из JPEG-байтов МИМО системного декодера (SDL_image).
-    v3.5.71: на Android — сначала java+GL (avatar_texture_java); CoreImage
-    (SDL_image) не трогаем — нативный краш на устройстве владельца.
-    v3.5.72: если java-путь не смог — фолбэк PIL+GL. PIL на устройстве
-    владельца доказанно работает: видео-звонки (call_ui) декодируют кадры
-    именно PIL'ом и показываются нормально.
+    v3.5.71: на Android — java+GL (avatar_texture_java).
+    v3.5.73: на Android ПЕРВЫМ идёт PIL+GL — он на устройстве владельца
+    доказанно работает: видео-звонки (call_ui.on_video_frame, порядок
+    ["pil","ci"]) декодируют кадры именно так, и видео показывается.
+    Java-путь (ByteBuffer/copyPixelsToBuffer) — только запасной.
+    Данные тут — уже маленький JPEG 256px, PIL'у это ничего не стоит.
     На ПК — как было: PIL → RGBA → Texture."""
     import io as _io
     if ON_ANDROID:
         try:
-            return avatar_texture_java(data, log=log)
+            from kivy.graphics.texture import Texture
+            import PIL.Image as _PImage
+            im = _PImage.open(_io.BytesIO(data))
+            im.load()
+            im = im.convert("RGBA")
+            tex = Texture.create(size=im.size)
+            tex.blit_buffer(im.tobytes(), colorfmt="rgba", bufferfmt="ubyte")
+
+            class _StaticAv(object):
+                anim_available = False
+                def bind(self, *a, **k):
+                    pass
+            sh = _StaticAv()
+            sh.texture = tex
+            if log:
+                try:
+                    log("tex: PIL ok %s" % (im.size,))
+                except Exception:
+                    pass
+            return sh
         except Exception as _e:
             if log:
                 try:
-                    log("tex: java-путь упал (%r) — пробую PIL" % (_e,))
+                    log("tex: PIL упал (%r) — пробую java" % (_e,))
                 except Exception:
                     pass
+            return avatar_texture_java(data, log=log)
     from kivy.graphics.texture import Texture
     import PIL.Image as _PImage
     im = _PImage.open(_io.BytesIO(data))
