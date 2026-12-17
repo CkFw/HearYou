@@ -802,6 +802,11 @@ def avatar_convert_android(path, size=256, quality=85, log=None):
     Bitmap = autoclass("android.graphics.Bitmap")
     Matrix = autoclass("android.graphics.Matrix")
     ByteArrayOutputStream = autoclass("java.io.ByteArrayOutputStream")
+    # v3.5.70: вложенные классы НЕЛЬЗЯ брать через точку (BitmapFactory.Options) —
+    # pyjnius на сборке p4a не резолвит их как атрибуты (ловили AttributeError
+    # «BitmapFactory has no attribute …» на телефоне). Только явный autoclass с $.
+    BmOptions = autoclass("android.graphics.BitmapFactory$Options")
+    CompressFormat = autoclass("android.graphics.Bitmap$CompressFormat")
     # v3.5.69: НАЙДЕНА ПРИЧИНА «ничего не происходит» в v3.5.68. На Android 10+
     # (scoped storage) чтение ЧУЖОГО файла по прямому пути /storage/emulated/0/*
     # запрещено: decodeFile молча возвращает null, ошибка глоталась выше, и
@@ -903,7 +908,7 @@ def avatar_convert_android(path, size=256, quality=85, log=None):
         rot = 0
     _l("java: exif-поворот %d" % rot)
     # габариты бесплатно (без декодирования)
-    opts = BitmapFactory.Options()
+    opts = BmOptions()
     opts.inJustDecodeBounds = True
     BitmapFactory.decodeByteArray(raw, 0, len(raw), opts)
     w = int(opts.outWidth or 0)
@@ -915,7 +920,7 @@ def avatar_convert_android(path, size=256, quality=85, log=None):
     while max(w, h) // sample > size * 2:
         sample *= 2
     _l("java: %dx%d, sample=%d" % (w, h, sample))
-    opts2 = BitmapFactory.Options()
+    opts2 = BmOptions()
     opts2.inSampleSize = sample
     bm = BitmapFactory.decodeByteArray(raw, 0, len(raw), opts2)
     if bm is None:
@@ -936,7 +941,7 @@ def avatar_convert_android(path, size=256, quality=85, log=None):
                                  side, side)
         out = Bitmap.createScaledBitmap(sq, size, size, True)
         bos = ByteArrayOutputStream()
-        out.compress(Bitmap.CompressFormat.JPEG, quality, bos)
+        out.compress(CompressFormat.JPEG, quality, bos)
         data = bytes(bos.toByteArray())
         if not data:
             raise RuntimeError("пустой JPEG")
