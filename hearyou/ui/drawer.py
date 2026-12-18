@@ -32,7 +32,7 @@ from hearyou.design import (AV_COLORS, AnimatedAvatar, BG, FIELD, GRAY_BTN,
                             TXT, TXT_MUTED, _avatar_gif, _avatar_square_jpeg,
                             avatar_convert_android, avatar_label,
                             avatar_read_bytes, avatar_texture_from_jpeg,
-                            avatar_texture_java, card_bg, divider,
+                            card_bg, divider,
                             hint_label, icon_button, nick_color, photo_avatar,
                             status_label, styled_button, styled_input)
 class DrawerMixin:
@@ -304,26 +304,21 @@ class DrawerMixin:
                     # загрузчик segfault'ом при запуске. Лечим: файл прочь, флаги
                     # в false, приложение стартует без аватарки.
                     ok = False
-                    if ON_ANDROID:
-                        # v3.5.67: на телефоне БЕЗ Pillow — проверяем только
-                        # JPEG-сигнатуру; декодирует системный CoreImage ниже
-                        ok = data[:3] == b"\xff\xd8\xff"
-                    else:
-                        try:
-                            from PIL import Image
-                            with Image.open(io.BytesIO(data)) as im:
-                                # v3.5.57: именно полная декодация (load), verify()
-                                # пропускает обрезанные JPEG
-                                im.load()
-                            ok = True
-                        except Exception:
-                            ok = False
+                    try:
+                        from PIL import Image
+                        with Image.open(io.BytesIO(data)) as im:
+                            # v3.5.57: именно полная декодация (load), verify()
+                            # пропускает обрезанные JPEG
+                            im.load()
+                        ok = True
+                    except Exception:
+                        ok = False
                     if ok:
-                        # v3.5.71: на Android — java-декодер + GL-текстура, БЕЗ
-                        # SDL_image/CoreImage и БЕЗ PIL (оба роняли процесс)
+                        # v3.5.85: CoreImage из байтов — ровно поток v3.5.55,
+                        # который на устройстве владельца работает (без java/GL)
                         try:
-                            self._my_avatar = avatar_texture_from_jpeg(
-                                data, log=self._avlog)
+                            self._my_avatar = CoreImage(
+                                io.BytesIO(data), ext="jpg", nocache=True)
                         except Exception:
                             traceback.print_exc()
                             self._my_avatar = None
@@ -732,7 +727,6 @@ class DrawerMixin:
                 self._avlog("применение: файл %s (%d байт)"
                             % (str(path)[-80:], _sz))
                 p = str(path)
-                is_gif = p.lower().endswith(".gif")
                 # v3.5.75: маркер и на этапе ПРИМЕНЕНИЯ. Нативный краш try/except
                 # не ловит: если процесс умрёт посреди применения, при следующем
                 # старте _load_my_avatar увидит маркер и отключит аватарку —
@@ -743,29 +737,40 @@ class DrawerMixin:
                 except Exception:
                     pass
                 self.set_conn("Обрабатываю фото…", "")
-                if is_gif:
-                    # v3.5.78: гифка на телефоне — БОЛЬШЕ не отклонение. Первый кадр
-                    # декодирует РОДНОЙ java-декодер BitmapFactory (как у видеокружков),
-                    # без Pillow, результат — обычный JPEG 256px. В v3.5.38 GIF-путь
-                    # требовал Pillow (в APK его не было), с 3.5.74 гифки просто
-                    # отклонялись со статусом. Порченые/битые гифки мимо java-декода
-                    # не пройдут — упадут с питоновской ошибкой в popup, без segfault.
-                    self._avlog("применение: gif -> первый кадр java-декодером "
-                                "(BitmapFactory), БЕЗ Pillow")
-                    data = avatar_convert_android(p, size=256, quality=85,
-                                                  log=self._avlog)
-                else:
-                    self._avlog("применение: читаю файл в память")
-                    data = avatar_read_bytes(p, log=self._avlog)
+                # v3.5.85: конвертация — PIL (_avatar_square_jpeg), ровно как в
+                # v3.5.55, которая на устройстве владельца работает. GIF —
+                # первый кадр тем же PIL (спец-случай убран). Прямой python
+                # open первым (работает по логам), фолбэк — java-чтение байтов
+                # во временный файл, дальше тот же PIL-конверт.
+                try:
+                    data = _avatar_square_jpeg(p, log=self._avlog)
+                except Exception as _ce:
+                    self._avlog("применение: PIL-конверт пути упал (%r) — "
+                                "пробую java-чтение + временный файл"
+                                % (_ce,))
+                    raw = avatar_read_bytes(p, log=self._avlog)
+                    import tempfile
+                    tfd, tfp = tempfile.mkstemp(dir=DATA_HOME)
+                    try:
+                        with os.fdopen(tfd, "wb") as f:
+                            f.write(raw)
+                        data = _avatar_square_jpeg(tfp, log=self._avlog)
+                    finally:
+                        try:
+                            os.remove(tfp)
+                        except Exception:
+                            pass
                 self._avlog("применение: пишу enc-файл (%d байт)" % len(data))
                 write_enc_file(AVATAR_PATH, data)
                 cfg = load_json(CONFIG_PATH, {})
                 cfg["avatar_photo"] = True
                 cfg["avatar_gif"] = False
                 save_json(CONFIG_PATH, cfg)
-                self._avlog("применение: текстура из памяти (как в 3.5.38)")
-                self._my_avatar = avatar_texture_from_jpeg(data,
-                                                           log=self._avlog)
+                self._avlog("применение: текстура из памяти (CoreImage, "
+                            "как в 3.5.55)")
+                self._my_avatar = CoreImage(
+                    io.BytesIO(read_enc_file(AVATAR_PATH)),
+                    ext="jpg", nocache=True)
                 try:
                     self.close_modal()
                 except Exception:
@@ -982,11 +987,11 @@ class DrawerMixin:
                     with open(p, "wb") as f:
                         f.write(raw)
                 if ON_ANDROID:
-                    # v3.5.77: на телефоне БЕЗ CoreImage/SDL_image и БЕЗ Pillow —
-                    # первый кадр GIF декодирует BitmapFactory (как у видеокружков)
-                    with open(p, "rb") as f:
-                        _raw = f.read()
-                    core = avatar_texture_java(_raw)
+                    # v3.5.85: без java/GL-текстур (тихо гасили EventLoop на
+                    # устройстве владельца) — первый кадр GIF через PIL в JPEG
+                    # 256px, дальше CoreImage, как у всего остального
+                    core = avatar_texture_from_jpeg(
+                        _avatar_square_jpeg(p, log=self._avlog))
                 else:
                     # v3.5.66: свой плеер кадров (PIL + Texture.blit_buffer)
                     from PIL import Image as _PI

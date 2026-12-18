@@ -1049,30 +1049,31 @@ def avatar_texture_java(data, size=256, log=None):
 
 def avatar_texture_from_jpeg(data, log=None):
     """v3.5.65: текстура из JPEG-байтов МИМО системного декодера (SDL_image).
-    v3.5.71: на Android — java+GL (avatar_texture_java).
-    v3.5.76: на Android ПЕРВЫМ — java (BitmapFactory+GL, как у видеокружков):
-    на устройстве владельца оба C-декодера (PIL и SDL_image/CoreImage) роняют
-    процесс нативно (v3.5.71), а PIL к тому же декодирует PNG/скриншоты в
-    полном разрешении — draft не работает — отсюда «зависает и вылетает» на
-    «Выбрать» в 3.5.74-3.5.75. CoreImage на Android больше не вызывается нигде.
-    v3.5.77: PIL-запасной убран полностью — на устройстве владельца PIL роняет процесс
-    нативно, а нативный краш try/except не ловит: запасной декодер, который сам
-    умеет убивать приложение, — не запасной. На Android остаётся ровно один
-    декодер — java (BitmapFactory+GL).
+    v3.5.85: на Android вернулись к потоку v3.5.55 (который на устройстве
+    владельца работает): CoreImage из байтов в памяти — как на ПК. Вся
+    java/GL-цепочка (BitmapFactory + ByteBuffer-текстуры на GL-потоке,
+    v3.5.67-3.5.84) дала тихую остановку EventLoop сразу после создания
+    текстуры (SDL_APP_TERMINATING) — java-путь оставлен только запасным.
     На ПК — как было: PIL → RGBA → Texture."""
     import io as _io
     if ON_ANDROID:
         try:
-            return avatar_texture_java(data, log=log)
+            return CoreImage(_io.BytesIO(data), ext="jpg", nocache=True)
         except Exception as _e:
-            # v3.5.77: запасных декодеров нет — PIL на устройстве владельца
-            # роняет процесс нативно, try/except это не ловит.
             if log:
                 try:
-                    log("tex: java упал (%r) — без запасных декодеров" % (_e,))
+                    log("tex: CoreImage упал (%r) — пробую java" % (_e,))
                 except Exception:
                     pass
-            raise RuntimeError("текстура аватарки не создалась (java)")
+            try:
+                return avatar_texture_java(data, log=log)
+            except Exception as _e2:
+                if log:
+                    try:
+                        log("tex: java тоже упал (%r)" % (_e2,))
+                    except Exception:
+                        pass
+                raise RuntimeError("текстура аватарки не создалась")
     from kivy.graphics.texture import Texture
     import PIL.Image as _PImage
     im = _PImage.open(_io.BytesIO(data))
