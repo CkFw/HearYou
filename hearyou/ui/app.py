@@ -802,6 +802,30 @@ def main():
     except Exception:
         pass
     debug_log("hearyou_error.txt", "=== App.run() стартует ===")
+    # v3.5.84: называем SDL-событие, остановившее loop. Логи v3.5.83
+    # доказали: SIGABRT исчез (страховка работает), аватарка применяется
+    # и грузится мгновенно, НО EventLoop тихо останавливается ~1 с после
+    # создания текстуры аватарки — stopTouchApp в крошке вызван из finally
+    # runTouchApp, т.е. quit кто-то поставил ДО него, молча. Единственный
+    # тихий путь — _event_filter('app_terminating') (SDL_APP_TERMINATING,
+    # активити уничтожается). Логируем ВСЕ события жизненного цикла.
+    try:
+        from kivy.core.window.window_sdl2 import WindowSDL as _WS
+
+        _orig_ef = _WS._event_filter
+
+        def _logged_ef(_self, action, *a, **k):
+            try:
+                if str(action).startswith("app_"):
+                    debug_log("hearyou_error.txt",
+                              "SDL event: " + str(action))
+            except Exception:
+                pass
+            return _orig_ef(_self, action, *a, **k)
+
+        _WS._event_filter = _logged_ef
+    except Exception:
+        pass
     try:
         HearyouApp().run()
     except BaseException:
@@ -819,6 +843,27 @@ def main():
         except Exception:            pass
     debug_log("hearyou_error.txt",
               "=== App.run() ВЕРНУЛСЯ (EventLoop остановлен) ===")
+    # v3.5.84: снимок logcat ИМЕННО в момент остановки loop — из буфера ещё
+    # живого процесса видно, кто уничтожил активити (java-исключение,
+    # finish(), ActivityManager) — при следующем старте это уже вымыто.
+    try:
+        import subprocess as _spq
+        _qout = _spq.run(["logcat", "-d"], stdout=_spq.PIPE,
+                         stderr=_spq.DEVNULL,
+                         timeout=6).stdout.decode("utf-8", "replace")
+        if _qout.strip():
+            _qtail = _qout[-60000:]
+            from hearyou.common import DATA_HOME as _DHQ
+            with open(os.path.join(_DHQ, "hearyou_quit_logcat.txt"),
+                      "w", encoding="utf-8", errors="replace") as _fq:
+                _fq.write(_qtail)
+            try:
+                from hearyou import andstore as _asq
+                _asq.ms_append("hearyou_quit_logcat.txt", _qtail)
+            except Exception:
+                pass
+    except Exception:
+        pass
     # v3.5.83: НЕ даём интерпретатору финализироваться. Дамп краша v3.5.82
     # показал точный механизм «вылета при закрытии»: EventLoop.quit →
     # App.run() вернулся → CPython финализируется → ещё живое событие тапа
