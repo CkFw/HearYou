@@ -17,61 +17,11 @@ from kivy.uix.widget import Widget
 import base64
 import io
 import os
-import threading
-import time
-from hashlib import md5
 import traceback
 from hearyou.audio import is_phone
-from hearyou.common import (ACCENT_BTN, AVATAR_GIF_PATH, AVATAR_LOAD_MARKER,
-                            AVATAR_PATH, AVATAR_TEX_PATH, CONFIG_PATH,
-                            DATA_HOME, HIST_PAGE, MUTED, OK, PEERS_PATH,
-                            VERSION, debug_log, esc, load_json, load_store,
-                            read_enc_file, save_json, write_enc_file)
-from hearyou.design import (AV_COLORS, AnimatedAvatar, BG, FIELD, GRAY_BTN,
-                            ON_ANDROID, ROW, ROW_ACTIVE, RoundButton, SURFACE,
-                            TXT, TXT_MUTED, _avatar_gif, _avatar_square_jpeg,
-                            avatar_convert_android, avatar_label,
-                            avatar_texture_from_jpeg,
-                            card_bg, divider,
-                            hint_label, icon_button, nick_color, photo_avatar,
-                            status_label, styled_button, styled_input)
+from hearyou.common import ACCENT_BTN, AVATAR_PATH, CONFIG_PATH, HIST_PAGE, MUTED, OK, PEERS_PATH, VERSION, esc, load_json, load_store, read_enc_file, save_json, write_enc_file
+from hearyou.design import AV_COLORS, BG, FIELD, GRAY_BTN, ROW, ROW_ACTIVE, RoundButton, SURFACE, TXT, TXT_MUTED, _avatar_square_jpeg, avatar_label, card_bg, divider, hint_label, icon_button, nick_color, photo_avatar, status_label, styled_button, styled_input
 class DrawerMixin:
-    def _avlog(self, msg):
-        """v3.5.58: пошаговый журнал аватарки (hearyou_avatar_log.txt) — по нему
-        видно, на каком шаге зависло/упало, если такое повторится."""
-        debug_log("hearyou_avatar_log.txt", msg)
-
-    def _show_error_popup(self, err):
-        """v3.5.69: ошибка фото — всплывающее окно с текстом. Раньше ошибка
-        молча писалась в статус-строку, которую никто не видит (жалоба:
-        «жму Выбрать — и ничего не происходит»)."""
-        try:
-            from kivy.core.window import Window
-            _w = Window.width - dp(60)
-        except Exception:
-            _w = dp(280)
-        try:
-            from kivy.uix.popup import Popup
-            from kivy.uix.label import Label
-            txt = "Не удалось открыть фото:\n" + repr(err)[:400]
-            # v3.5.73: хвост аватарочного лога прямо в окне — скриншот
-            # этого окна заменяет файл hearyou_avatar_log.txt.
-            try:
-                _lp = os.path.join(DATA_HOME, "hearyou_avatar_log.txt")
-                if os.path.isfile(_lp):
-                    with open(_lp, "r", encoding="utf-8",
-                              errors="replace") as _f:
-                        _tail = _f.read()[-1000:]
-                    txt += "\n\n--- лог (последние строки) ---\n" + _tail
-            except Exception:
-                pass
-            lbl = Label(text=txt, halign="left", valign="top",
-                        text_size=(_w, None))
-            Popup(title="Фото не установлено", content=lbl,
-                  size_hint=(0.95, None), height=dp(260)).open()
-        except Exception:
-            pass
-
     def _build_sidebar(self, root, phone):
         """v2.9.0: панель чатов. ПК — всегда видна слева (280dp),
         телефон — отдельный экран на всю ширину."""
@@ -245,87 +195,15 @@ class DrawerMixin:
     # ------------------ v3.1.0: фото-аватар (выбор файла, применение, кэш)
     def _load_my_avatar(self):
         self._my_avatar = None
-        self._avlog("старт: загрузка аватарки")
-        # v3.5.71: защита от вылета-по-кругу. Native-краш при загрузке try/except
-        # не ловит: если приложение умерло ПРИ прошлой загрузке аватарки, маркер
-        # остался — на этом старте аватарку отключаем и чистим, чтобы приложение
-        # вообще запустилось (иначе Android перезапускает его по кругу).
-        try:
-            if os.path.isfile(AVATAR_LOAD_MARKER):
-                os.remove(AVATAR_LOAD_MARKER)
-                self._avlog("старт: ПРОПУСК аватарки — прошлый старт умер при её "
-                            "загрузке, сбрасываю флаги и файлы")
-                cfg = load_json(CONFIG_PATH, {})
-                cfg["avatar_photo"] = False
-                cfg["avatar_gif"] = False
-                save_json(CONFIG_PATH, cfg)
-                for _p in (AVATAR_PATH, AVATAR_GIF_PATH, AVATAR_TEX_PATH):
-                    try:
-                        os.remove(_p)
-                    except Exception:
-                        pass
-                return
-            with open(AVATAR_LOAD_MARKER, "w") as f:
-                f.write("loading")
-        except Exception:
-            pass
         try:
             cfg = load_json(CONFIG_PATH, {})
             if cfg.get("avatar_photo") and os.path.isfile(AVATAR_PATH):
                 # v3.1.9: через BytesIO — без кэша текстур по имени файла
-                # v3.5.56: GIF-аватар грузим из реального файла — Kivy крутит
-                # анимацию GIF только из файла (BytesIO не анимируется)
-                if (cfg.get("avatar_gif") and os.path.isfile(AVATAR_GIF_PATH)
-                        and not ON_ANDROID):   # v3.5.67: на телефоне без PIL-анимации
-                    # v3.5.57: проверяем, что GIF-кэш валиден, прежде чем отдать
-                    # его нативному загрузчику (битый файл ронял приложение)
-                    try:
-                        with open(AVATAR_GIF_PATH, "rb") as f:
-                            head = f.read(6)
-                    except Exception:
-                        head = b""
-                    if head[:4] == b"GIF8":
-                        try:
-                            from PIL import Image
-                            with Image.open(AVATAR_GIF_PATH) as im:
-                                im.load()
-                            # v3.5.66: свой плеер кадров (PIL + Texture), БЕЗ
-                            # нативного декодера SDL_image, который падал нативно
-                            self._my_avatar = AnimatedAvatar(AVATAR_GIF_PATH)
-                        except Exception:
-                            self._my_avatar = None
-                            cfg["avatar_gif"] = False
-                    else:
-                        cfg["avatar_gif"] = False
-                if self._my_avatar is None:
-                    data = read_enc_file(AVATAR_PATH)
-                    # v3.5.57: PIL-проверка перед CoreImage — битый/обрезанный JPEG
-                    # (например, приложение убили посреди записи) валит нативный
-                    # загрузчик segfault'ом при запуске. Лечим: файл прочь, флаги
-                    # в false, приложение стартует без аватарки.
-                    # v3.5.86: загрузка ровно как в v3.5.55 — CoreImage из
-                    # байтов в памяти, БЕЗ PIL-проверки и БЕЗ java. Если
-                    # процесс умрёт внутри CoreImage, маркер останется и
-                    # следующий старт сбросит аватарку (защита от вылета
-                    # по кругу); питоновское исключение ловится тут.
-                    try:
-                        self._my_avatar = CoreImage(
-                            io.BytesIO(data), ext="jpg", nocache=True)
-                    except Exception:
-                        traceback.print_exc()
-                        self._my_avatar = None
-                    if self._my_avatar is not None:
-                        try:
-                            os.remove(AVATAR_LOAD_MARKER)
-                        except Exception:
-                            pass
+                self._my_avatar = CoreImage(
+                    io.BytesIO(read_enc_file(AVATAR_PATH)),
+                    ext="jpg", nocache=True)
         except Exception:
             self._my_avatar = None
-        # v3.5.71: дошли до конца живыми — маркер больше не нужен
-        try:
-            os.remove(AVATAR_LOAD_MARKER)
-        except Exception:
-            pass
 
     def _swap_av_widget(self, old, new):
         if old is None or new is None:
@@ -386,34 +264,9 @@ class DrawerMixin:
             self._drawer_av = new
 
     def _open_avatar_picker(self):
-        """Выбор файла фото (ПК: домашняя папка/Pictures; Android: DCIM и т.п.).
-        v3.5.56: на ПК сначала НАТИВНЫЙ проводник ОС (тот же механизм, что у
-        «Файл» — Windows-диалог в worker-потоке / zenity); Kivy-выборщик остаётся
-        запасным вариантом, если системного диалога нет."""
+        """Выбор файла фото (ПК: домашняя папка/Pictures; Android: DCIM и т.п.)."""
         if self.modal_open:
             return
-        try:
-            from kivy.utils import platform as _plat
-        except Exception:
-            _plat = ""
-        if _plat != "android":
-            native = self._native_pick_file(
-                title="Выбрать фото или GIF для профиля", imgfilter=True)
-            if native == "__cancel__":
-                return
-            if native:
-                self._set_avatar_photo(native)
-                return
-        # v3.5.64: SAF-проводник (уход в системную activity) на телефоне БОЛЬШЕ НЕ
-        # используется. У владельца репозитория он стабильно валил приложение при
-        # возврате: пока открыта чужая activity, процесс приложения на паузе — и
-        # система (или OEM-убийца фона на Xiaomi/Huawei и т.п.) убивает его; на
-        # возврате мёртвый процесс перезапускается и падает. Известная боль
-        # p4a/Kivy (python-for-android#1844, kivy#5309). В v1.0.0 аватарка ставилась
-        # встроенным FileChooserListView БЕЗ выхода из приложения — и на его телефоне
-        # это работало. Возвращаем именно его: GIF-фильтр на месте, путь из
-        # /storage/emulated/0 на телефоне доступен (WRITE_EXTERNAL_STORAGE в правах).
-        # SAF-метод _android_pick_avatar оставлен в коде, но не вызывается.
         start = os.path.expanduser("~")
         for cand in (os.path.expanduser("~/Pictures"),
                      "/storage/emulated/0/DCIM/Camera",
@@ -432,7 +285,7 @@ class DrawerMixin:
         fc = FileChooserListView(path=start, size_hint=(1, None),
                                  height=dp(300),
                                  filters=["*.jpg", "*.jpeg", "*.png",
-                                          "*.gif", "*.webp", "*.bmp"])
+                                          "*.webp", "*.bmp"])
         # v3.1.3: навигация — «вверх», «домой» и выбор диска (ПК) / быстрые
         # папки (Android). Без неё из домашней папки не добраться до других
         # дисков, а подняться выше стартовой папки вообще невозможно.
@@ -484,388 +337,43 @@ class DrawerMixin:
                                        lambda i: self.close_modal()))
         self._show_modal("Установить фото", [hnav, fc, row])
 
-    def _android_pick_avatar(self):
-        """v3.5.57: системный проводник Android (SAF, ACTION_OPEN_DOCUMENT).
-        На всех версиях Android, без разрешений (доступ даёт сам выборщик).
-        GIF тоже приходит — mime image/* включает image/gif."""
-        self._avlog("saf: открываю системный проводник")
-        try:
-            from hearyou.audio import _jni
-            autoclass, ja = _jni()
-            import android.activity as _aact
-        except Exception as e:
-            self.set_conn("Проводник недоступен: " + str(e)[:60], "bad")
-            return
-        activity = None
-        for cls in ("org.kivy.android.PythonActivity",
-                    "ru.iiec.pydroid3.PydroidActivity",
-                    "ru.iiec.pydroid3.MainActivity"):
-            try:
-                activity = getattr(autoclass(cls), "mActivity", None)
-            except Exception:
-                activity = None
-            if activity is not None:
-                break
-        if activity is None:
-            self.set_conn("Android-activity не найдена", "bad")
-            return
-        Intent = autoclass("android.content.Intent")
-        it = Intent(Intent.ACTION_OPEN_DOCUMENT)
-        it.setType("image/*")
-        it.addCategory(Intent.CATEGORY_OPENABLE)
-
-        def _res(req, res_code, data):
-            if req != 4245:
-                return
-            try:
-                _aact.unbind(on_activity_result=_res)
-            except Exception:
-                pass
-            # v3.5.60: p4a вызывает on_activity_result в UI-потоке ANDROID, а не в
-            # Kivy-потоке. В этом колбэке нельзя трогать ни виджеты, ни файлы —
-            # именно здесь крашилось сразу после возврата из проводника.
-            # Забираем только результат и перекидываем всю работу в Kivy-поток
-            # с секундной отсрочкой: SDL в это время восстанавливает GL-поверхность.
-            uri = data.getData() if (res_code == -1 and data is not None) else None
-
-            # v3.5.62: даже Clock.schedule_once не зовём из UI-потока Android —
-            # у рабочей кнопки «Файл» Clock трогается только из фоновых потоков.
-            # Зеркалим ровно эту схему: тихий поток ждёт секунду и передаёт
-            # эстафету в Kivy-поток.
-            def _later(u=uri):
-                try:
-                    time.sleep(1.0)
-                except Exception:
-                    pass
-                Clock.schedule_once(
-                    lambda dt: self._avatar_saf_result(autoclass, activity, u,
-                                                       res_code), 0)
-            threading.Thread(target=_later,
-                             name="hy-avatar-saf-launch", daemon=True).start()
-
-        _aact.bind(on_activity_result=_res)
-        try:
-            activity.startActivityForResult(it, 4245)
-        except Exception as e:
-            traceback.print_exc()
-            try:
-                _aact.unbind(on_activity_result=_res)
-            except Exception:
-                pass
-            self.set_conn("Проводник не открылся: " + str(e)[:60], "bad")
-
-    def _avatar_saf_result(self, autoclass, activity, uri, res_code):
-        """v3.5.60: продолжение SAF-выбора — уже в Kivy-потоке (см. _res).
-        v3.5.61: починено — в v3.5.60 bind+startActivityForResult случайно
-        остались внутри этого метода, и проводник не открывался вовсе."""
-        if uri is None:
-            self._avlog("saf: фото не выбрано (код %s)" % res_code)
-            self.set_conn("Фото не выбрано", "warn")
-            return
-        self._avlog("saf: фото выбрано, копирую")
-        self.set_conn("Копирую фото…", "")
-        threading.Thread(target=self._avatar_saf_worker,
-                         args=(autoclass, activity, uri),
-                         name="hy-avatar-saf", daemon=True).start()
-
-    def _avatar_saf_worker(self, autoclass, activity, uri):
-        """v3.5.57: копия content:// в кэш приложения — Java-каналами
-        (FileChannel.transferFrom, как у кнопки «Файл» в v3.5.51: переливание
-        байтов через pyjnius давало битые копии на части прошивок). Потом —
-        обычная обработка аватарки из готового файла."""
-        self._avlog("saf: воркер копии стартовал")
-        try:
-            resolver = activity.getContentResolver()
-            name = None
-            src_size = -1
-            try:
-                cur = resolver.query(uri, None, None, None, None)
-                if cur is not None:
-                    try:
-                        if cur.moveToFirst():
-                            _oc = autoclass("android.provider.OpenableColumns")
-                            idx = cur.getColumnIndex(_oc.DISPLAY_NAME)
-                            if idx >= 0:
-                                name = cur.getString(idx)
-                            idx = cur.getColumnIndex(_oc.SIZE)
-                            if idx >= 0 and not cur.isNull(idx):
-                                src_size = cur.getLong(idx)
-                    finally:
-                        cur.close()
-            except Exception:
-                name = None
-                src_size = -1
-            name = os.path.basename(str(name or ""))[:80] or "photo"
-            ext = os.path.splitext(name)[1].lower()
-            if ext not in (".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp"):
-                ext = ""   # разберёмся по содержимому в _set_avatar_photo
-            cache = str(activity.getCacheDir().getAbsolutePath())
-            out_dir = os.path.join(cache, "avatar")
-            os.makedirs(out_dir, exist_ok=True)
-            out_path = os.path.join(out_dir, "pick" + ext)
-
-            def _copy_java():
-                Channels = autoclass("java.nio.channels.Channels")
-                FOS = autoclass("java.io.FileOutputStream")
-                inp = resolver.openInputStream(uri)
-                try:
-                    fos = FOS(out_path)
-                    try:
-                        ch_out = fos.getChannel()
-                        ch_in = Channels.newChannel(inp)
-                        try:
-                            pos = 0
-                            while True:
-                                n = ch_out.transferFrom(ch_in, pos, 1 << 20)
-                                if n <= 0:
-                                    break
-                                pos += n
-                        finally:
-                            try:
-                                ch_in.close()
-                            except Exception:
-                                pass
-                            try:
-                                ch_out.close()
-                            except Exception:
-                                pass
-                    finally:
-                        try:
-                            fos.close()
-                        except Exception:
-                            pass
-                finally:
-                    try:
-                        inp.close()
-                    except Exception:
-                        pass
-
-            for _attempt in range(3):
-                try:
-                    _copy_java()
-                    break
-                except Exception:
-                    if _attempt == 2:
-                        raise
-                    time.sleep(0.05)
-            size = os.path.getsize(out_path)
-            self._avlog("saf: копия готова %s (%d байт, ожидалось %s)"
-                        % (out_path, size, src_size))
-            if src_size >= 0 and size != src_size:
-                _copy_java()
-                size = os.path.getsize(out_path)
-                if size != src_size:
-                    raise IOError("копия %d из %d байт — источник не читается"
-                                  % (size, src_size))
-            # без расширения определяем тип по магическим байтам
-            if not ext:
-                with open(out_path, "rb") as f:
-                    head = f.read(8)
-                if head[:4] == b"GIF8":
-                    out_path += ".gif"
-                elif head[:3] == b"\xff\xd8\xff":
-                    out_path += ".jpg"
-                else:
-                    out_path += ".png"
-                os.rename(os.path.join(out_dir, "pick"), out_path)
-        except Exception as e:
-            traceback.print_exc()
-            self._avlog("saf: ОШИБКА копии: " + repr(e)[:200])
-            Clock.schedule_once(
-                lambda dt, m="Фото не скопировалось: " + str(e)[:60]:
-                    self.set_conn(m, "bad"))
-            return
-        # v3.5.60: отсрочка — даём приложению устаканиться после возврата из
-        # проводника, прежде чем трогать PIL и UI
-        Clock.schedule_once(
-            lambda dt, p=out_path: self._set_avatar_photo(p), 0.5)
-
     def _pick_avatar_file(self, fc):
         sel = list(getattr(fc, "selection", []) or [])
         if not sel:
-            self.set_conn("Сначала тапни по файлу в списке", "warn")
-            self._avlog("выбор: нажали Выбрать, но файл не отмечен")
+            self.set_conn("Файл не выбран", "warn")
             return
-        self._avlog("выбран файл: " + str(sel[0]))
         self._set_avatar_photo(sel[0])
 
     def _set_avatar_photo(self, path):
-        if ON_ANDROID:
-            # v3.5.86: тело возвращено РОВНО к v3.5.55, которая на устройстве
-            # владельца работает: PIL-конверт -> enc-файл -> cfg -> CoreImage
-            # из памяти -> закрыть модал -> виджеты -> статус -> push, ВСЁ
-            # синхронно на UI-потоке, без маркеров, без java-фолбэков, без
-            # фоновых потоков. Поверх — только записи в журнал (_avlog).
-            p = str(path)
-            try:
-                self._avlog("применение: файл " + p[-80:])
-                data = _avatar_square_jpeg(p, log=self._avlog)
-                self._avlog("применение: пишу enc-файл (%d байт)" % len(data))
-                write_enc_file(AVATAR_PATH, data)
-                cfg = load_json(CONFIG_PATH, {})
-                cfg["avatar_photo"] = True
-                cfg["avatar_gif"] = False
-                save_json(CONFIG_PATH, cfg)
-                self._avlog("применение: текстура из памяти (CoreImage)")
-                self._my_avatar = CoreImage(
-                    io.BytesIO(read_enc_file(AVATAR_PATH)),
-                    ext="jpg", nocache=True)
-                self.close_modal()
-                self._apply_my_avatar_widgets()
-                self.set_conn("Фото установлено", "ok")
-                self._avlog("применение: готово")
-                try:
-                    self.backend.push_my_prof()
-                except Exception:
-                    pass
-            except Exception as _e:
-                traceback.print_exc()
-                self._avlog("применение: ОШИБКА " + repr(_e)[:200])
-                self.set_conn("Не удалось открыть фото", "bad")
-            return
-        self._set_avatar_photo_pc(path)
-
-    def _set_avatar_photo_pc(self, path):
-        # v3.5.57: конвертация (Pillow) ушла в фоновый поток — большое фото на
-        # UI-потоке подвешивало приложение (на телефоне выглядело как «зависло»)
-        self.set_conn("Обрабатываю фото…", "")
-        self._avlog("конвертация: передано в фон " + str(path))
-        threading.Thread(target=self._avatar_convert_worker,
-                         args=(str(path),),
-                         name="hy-avatar-conv", daemon=True).start()
-
-    def _avatar_convert_worker(self, path):
         try:
-            self._avlog("конвертация: началась")
-            # v3.5.56: .gif — анимированный квадратный GIF (Pillow), остальное —
-            # как раньше, квадратный JPEG
-            is_gif = path.lower().endswith(".gif")
-            if ON_ANDROID:
-                # v3.5.67: на телефоне конвертация РОДНЫМ Java-декодером,
-                # ПОЛНОСТЬЮ БЕЗ Pillow — сборка PIL в APK валила процесс нативно
-                # (мгновенный вылет при выборе любого фото/GIF в v3.5.56-3.5.66).
-                # Тот же Java-путь, что у кружочков, которые работают.
-                self._avlog("конвертация: Java-декодер (BitmapFactory), БЕЗ Pillow")
-                data = avatar_convert_android(path, log=self._avlog)
-                if is_gif:
-                    # GIF на телефоне -> статичный первый кадр (анимация жила на PIL)
-                    self._avlog("конвертация: GIF -> статичный первый кадр "
-                                "(анимация на телефоне отключена)")
-                    is_gif = False
-            elif is_gif:
-                data = _avatar_gif(path, log=self._avlog)
-            else:
-                data = _avatar_square_jpeg(path, log=self._avlog)
-        except Exception:
-            traceback.print_exc()
-            self._avlog("конвертация: ОШИБКА (см. hearyou_error.txt)")
-            Clock.schedule_once(
-                lambda dt: self.set_conn("Не удалось открыть фото", "bad"), 0)
-            return
-        self._avlog("конвертация: готово, %d байт (gif=%s)" % (len(data), is_gif))
-        Clock.schedule_once(
-            lambda dt: self._avatar_apply(path, is_gif, data), 0)
-
-    def _avatar_apply(self, path, is_gif, data):
-        # v3.5.60: развязка. Сначала ТОЛЬКО файлы и cfg — если даже упадём дальше
-        # нативно, следующий старт поднимет аватарку из этих же данных (они
-        # проверяются PIL в _load_my_avatar). Вся UI-часть — отдельным тиком.
-        try:
-            self._avlog("применение: пишу enc-файл")
+            data = _avatar_square_jpeg(path)
             write_enc_file(AVATAR_PATH, data)
-            if is_gif:
-                # v3.5.56: GIF-анимация живёт в plaintext-кэше — Kivy крутит
-                # кадры только из реального файла. Пир получает те же байты
-                # через prof-синхронизацию (av) и делает свой такой же кэш.
-                with open(AVATAR_GIF_PATH, "wb") as f:
-                    f.write(data)
-                self._avlog("применение: gif-кэш записан")
-            else:
-                # v3.5.59: текстура из файла, не из BytesIO (см. _load_my_avatar)
-                with open(AVATAR_TEX_PATH, "wb") as f:
-                    f.write(data)
-                self._avlog("применение: tex-кэш записан")
-            # v3.5.60: cfg пишем сразу после файлов — цикл «упало — не
-            # открывается» рвётся независимо от того, что случится в UI-тике
             cfg = load_json(CONFIG_PATH, {})
             cfg["avatar_photo"] = True
-            cfg["avatar_gif"] = bool(is_gif)
             save_json(CONFIG_PATH, cfg)
-            self.set_conn("Применяю фото…", "")
-            self._avlog("применение: файлы готовы, UI отдельным тиком")
-            Clock.schedule_once(
-                lambda dt: self._avatar_finish_ui(is_gif, data), 1.0)
-        except Exception:
-            traceback.print_exc()
-            self._avlog("применение: ОШИБКА (см. hearyou_error.txt)")
-            self.set_conn("Не удалось открыть фото", "bad")
-
-    def _avatar_finish_ui(self, is_gif, data):
-        """v3.5.60: UI-часть применения аватарки — отдельный тик, каждый шаг
-        со своей страховкой. Падение любого шага больше не убивает файлы,
-        сохранённые в _avatar_apply, и не роняет приложение целиком.
-        v3.5.63: JPEG-текстура строится из байтов в памяти — ТОЧНО так, как в
-        v1.0.0, которая на телефоне работала (файл-путь из v3.5.59 вернули).
-        v3.5.65: JPEG-текстура строится PIL'ом + Texture.blit_buffer, МИМО
-        системного декодера SDL_image — если крешел нативно он, теперь до него
-        дело не доходит. v3.5.66: GIF тоже больше НЕ на CoreImage — свой плеер
-        AnimatedAvatar (PIL-кадры + Texture), SDL_image на пути аватарки
-        не остаётся вообще нигде."""
-        try:
-            self._avlog("применение: создаю текстуру")
-            if is_gif:
-                # v3.5.66: свой плеер кадров (PIL + Texture.blit_buffer) вместо
-                # нативного декодера SDL_image (CoreImage), который падал нативно
-                self._my_avatar = AnimatedAvatar(AVATAR_GIF_PATH)
-            else:
-                self._my_avatar = avatar_texture_from_jpeg(data)
-            self._avlog("применение: текстура готова")
-        except Exception:
-            traceback.print_exc()
-            # фото уже сохранено и уйдёт пиром — просто показываем инициалы
-            self._my_avatar = None
-            self._avlog("применение: CoreImage не создался — покажу инициалы")
-        try:
+            # v3.1.9: Kivy кэширует текстуры по имени файла — новый файл под
+            # тем же путём (hearyou_avatar.jpg) возвращал СТАРУЮ картинку до
+            # перезапуска. Строим CoreImage из байтов в памяти (nocache).
+            self._my_avatar = CoreImage(
+                io.BytesIO(read_enc_file(AVATAR_PATH)),
+                ext="jpg", nocache=True)
             self.close_modal()
-        except Exception:
-            traceback.print_exc()
-            self._avlog("применение: close_modal упал (см. hearyou_error.txt)")
-        try:
             self._apply_my_avatar_widgets()
-            self._avlog("применение: виджеты обновлены")
-        except Exception:
-            traceback.print_exc()
-            self._avlog("применение: виджеты не обновились (см. hearyou_error.txt)")
-        self.set_conn("Фото установлено", "ok")
-        # v3.5.58: отправка профиля пиром ушла из UI-потока в фон — сетевая
-        # операция на UI-потоке могла подвешивать приложение
-        def _push_bg():
+            self.set_conn("Фото установлено", "ok")
             try:
                 self.backend.push_my_prof()
             except Exception:
                 pass
-        threading.Thread(target=_push_bg,
-                         name="hy-prof-push", daemon=True).start()
-        self._avlog("применение: готово")
+        except Exception:
+            traceback.print_exc()
+            self.set_conn("Не удалось открыть фото", "bad")
+
     def _clear_avatar_photo(self):
         try:
             if os.path.isfile(AVATAR_PATH):
                 os.remove(AVATAR_PATH)
-            # v3.5.56: убрать и GIF-кэш, чтобы не остался от старого аватара
-            try:
-                if os.path.isfile(AVATAR_GIF_PATH):
-                    os.remove(AVATAR_GIF_PATH)
-            except Exception:
-                pass
-            # v3.5.59: убрать и tex-кэш JPEG
-            try:
-                if os.path.isfile(AVATAR_TEX_PATH):
-                    os.remove(AVATAR_TEX_PATH)
-            except Exception:
-                pass
             cfg = load_json(CONFIG_PATH, {})
             cfg["avatar_photo"] = False
-            cfg["avatar_gif"] = False
             save_json(CONFIG_PATH, cfg)
             self._my_avatar = None
             self._apply_my_avatar_widgets()
@@ -890,30 +398,7 @@ class DrawerMixin:
         if not b64:
             return None
         try:
-            raw = base64.b64decode(b64)
-        except Exception:
-            cache[nick] = None
-            return None
-        try:
-            if ON_ANDROID:
-                # v3.5.86: ровно как в v3.5.55 — один CoreImage для всего
-                # (SDL_image сам понимает и JPEG, и первый кадр GIF),
-                # без PIL-костылей и без java-текстур
-                core = CoreImage(io.BytesIO(raw), ext="jpg")
-            elif raw[:4] == b"GIF8":
-                # v3.5.66 (ПК): GIF-аватар пира — plaintext-кэш-файл + свой
-                # плеер кадров (photo_avatar подпишется на on_texture)
-                p = os.path.join(DATA_HOME, "av_peer_"
-                                 + md5(nick.encode("utf-8")).hexdigest()[:10]
-                                 + ".gif")
-                if not os.path.isfile(p):
-                    with open(p, "wb") as f:
-                        f.write(raw)
-                core = AnimatedAvatar(p)
-            else:
-                # v3.5.66 (ПК): JPEG пира через PIL + Texture.blit_buffer — МИМО
-                # системного декодера SDL_image
-                core = avatar_texture_from_jpeg(raw)
+            core = CoreImage(io.BytesIO(base64.b64decode(b64)), ext="jpg")
         except Exception:
             core = None
         cache[nick] = core

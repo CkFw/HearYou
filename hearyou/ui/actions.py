@@ -763,9 +763,8 @@ class ComposeMixin:
                                        lambda i: self.close_modal()))
         self._show_modal("Отправить файл?", [info, row])
 
-    def _native_pick_file(self, title="Выбрать файл", imgfilter=False):
+    def _native_pick_file(self):
         """v3.5.44: системный диалог выбора файла на ПК (нативный проводник ОС).
-        v3.5.56: title/imgfilter — заголовок и фильтр изображений (для аватара).
 
         Возвращает путь, "__cancel__" (пользователь отказался) или None (системного
         диалога нет — тогда вызывающий код откроет Kivy-выборщик).
@@ -776,19 +775,16 @@ class ComposeMixin:
             _plat = ""
         if _plat == "win":
             try:
-                return self._win_pick_file(title=title, imgfilter=imgfilter)
+                return self._win_pick_file()
             except Exception:
                 traceback.print_exc()
                 return None
         if _plat == "linux":
             try:
                 import subprocess
-                cmd = ["zenity", "--file-selection", "--title=" + title]
-                if imgfilter:
-                    cmd.append("--file-filter=Изображения | *.jpg *.jpeg *.png "
-                               "*.gif *.webp *.bmp")
-                r = subprocess.run(cmd,
-                                   capture_output=True, text=True, timeout=3600)
+                r = subprocess.run(
+                    ["zenity", "--file-selection", "--title=Выбрать файл"],
+                    capture_output=True, text=True, timeout=3600)
                 p = (r.stdout or "").strip()
                 if r.returncode == 0 and p:
                     return p
@@ -799,9 +795,8 @@ class ComposeMixin:
                 return None
         return None
 
-    def _win_pick_file(self, title="Выбрать файл для отправки", imgfilter=False):
+    def _win_pick_file(self):
         """v3.5.44: Windows — диалог «Открыть» из comdlg32 (тот самый проводник).
-        v3.5.56: title/imgfilter — заголовок и фильтр изображений (для аватара).
 
         Чистый ctypes, без сторонних пакетов. Блокирует поток UI до закрытия
         диалога — это нормальное поведение модального окна."""
@@ -855,17 +850,11 @@ class ComposeMixin:
                         break
                 fn = OPENFILENAMEW()
                 fn.lStructSize = ctypes.sizeof(OPENFILENAMEW)
-                if imgfilter:
-                    # v3.5.56: для аватара — сразу фильтр картинок (проводник сам
-                    # прячет всё остальное), «Все файлы» остаются в списке фильтров
-                    fn.lpstrFilter = ("Изображения\0*.jpg;*.jpeg;*.png;*.gif;"
-                                      "*.webp;*.bmp\0Все файлы\0*.*\0\0")
-                else:
-                    fn.lpstrFilter = "Все файлы\0*.*\0\0"
+                fn.lpstrFilter = "Все файлы\0*.*\0\0"
                 fn.lpstrFile = ctypes.cast(buf, wintypes.LPWSTR)
                 fn.nMaxFile = len(buf)
                 fn.lpstrInitialDir = start
-                fn.lpstrTitle = title
+                fn.lpstrTitle = "Выбрать файл для отправки"
                 fn.Flags = (OFN_EXPLORER | OFN_FILEMUSTEXIST
                             | OFN_HIDEREADONLY | OFN_NOCHANGEDIR)
                 ok = ctypes.windll.comdlg32.GetOpenFileNameW(ctypes.byref(fn))

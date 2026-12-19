@@ -16,7 +16,7 @@ import struct
 import sys
 import threading
 import time
-VERSION = "3.5.86"
+VERSION = "3.5.87"
 
 PROTO = "hearyou/v1"
 NICK_RE = re.compile(r"^[a-z0-9_-]{3,20}$")
@@ -105,24 +105,9 @@ _migrate_legacy_data()
 
 HOME = DATA_HOME
 CONFIG_PATH = os.path.join(DATA_HOME, "hearyou.json")
-# v3.5.58: сторож запуска — файл-флаг «приложение сейчас запускается». Если при
-# старте флаг ещё стоит, значит прошлый запуск упал/завис — следующий старт
-# идёт в аварийном режиме (битая аватарка сбрасывается, приложение открывается)
-BOOT_STATE_PATH = os.path.join(DATA_HOME, "boot_state.json")
 PEERS_PATH = os.path.join(DATA_HOME, "hearyou_peers.json")
 SECRET_PATH = os.path.join(DATA_HOME, "hearyou_secret.bin")
 AVATAR_PATH = os.path.join(DATA_HOME, "hearyou_avatar.jpg")
-# v3.5.59: расшифрованная копия аватарки для текстуры — Kivy грузит из файла,
-# а не из BytesIO (на Android путь через память при сбое роняет приложение
-# нативно, без traceback)
-AVATAR_TEX_PATH = os.path.join(DATA_HOME, "hearyou_avatar_tex.jpg")
-# v3.5.56: plaintext-кэш GIF-аватара рядом с данными — Kivy крутит анимацию
-# только из реального файла (BytesIO для GIF-лоадера не работает)
-AVATAR_GIF_PATH = os.path.join(DATA_HOME, "hearyou_avatar_anim.gif")
-# v3.5.71: маркер «идёт загрузка аватарки при старте». Если приложение умерло
-# ПРИ загрузке (native-краш try/except не ловит), маркер остаётся — на следующем
-# старте аватарка отключается, чтобы приложение вообще запустилось.
-AVATAR_LOAD_MARKER = os.path.join(DATA_HOME, "hearyou_avload.marker")
 HISTORY_PATH = os.path.join(DATA_HOME, "hearyou_history.json")
 HISTORY_DIR = os.path.join(DATA_HOME, "hearyou_history")
 HISTORY_DB = os.path.join(DATA_HOME, "hearyou_history.db")   # v3.5.5
@@ -261,89 +246,6 @@ ACCENT_BTN = (0.4863, 0.4196, 0.9412, 1)  # #7C6BF0 primary — общий с д
 
 
 # ---------------------------------------------------------------- утилиты
-
-def boot_state_read():
-    """v3.5.58: читать сторожевой флаг запуска (обычный json, не шифрованный)."""
-    try:
-        with open(BOOT_STATE_PATH, "r", encoding="utf-8") as f:
-            return json.load(f) or {}
-    except Exception:
-        return {}
-
-
-def boot_state_write(state):
-    """v3.5.58: записать сторожевой флаг запуска."""
-    try:
-        with open(BOOT_STATE_PATH, "w", encoding="utf-8") as f:
-            json.dump(state, f)
-    except Exception:
-        pass
-
-
-# v3.5.67: зеркальная копия логов в общей папке Download (там её видно любым
-# проводником и можно прислать, даже если приложение больше не запускается).
-# Только на Android; на Android 11+ запись может не пройти (scoped storage) —
-# тогда молча пропускаем.
-try:
-    from kivy.utils import platform as _KY_PLATFORM_COMMON
-except Exception:
-    _KY_PLATFORM_COMMON = ""
-_LOG_MIRROR_ON = (_KY_PLATFORM_COMMON == "android")
-LOG_MIRROR_DIR = "/storage/emulated/0/Download/hearyou_logs"
-
-
-def debug_log(fname, msg):
-    """v3.5.58: строка с временем в журнал в DATA_HOME (для разбора падений).
-    Файл не растёт бесконечно — больше 64 КБ начинается заново.
-    v3.5.67: та же строка дублируется в Download/hearyou_logs (если доступна) —
-    раньше логи жили только в приватной папке приложения и были недостижимы,
-    когда приложение не запускалось."""
-    from time import strftime
-    _line = strftime("[%H:%M:%S] ") + str(msg).rstrip() + "\n"
-    # v3.5.68: зеркала логов (только Android), по очереди, с кэшем неудач:
-    #  1) прямой путь Download/hearyou_logs (Android 10 и ниже, legacy storage);
-    #  2) MediaStore.Downloads (Android 10+, без разрешений, видно в проводнике);
-    #  3) Android/data/org.hearyou.hearyou/files/hearyou_logs — ВСЕГДА доступен
-    #     приложению и виден с ПК по USB.
-    global _MIRROR_FAILS
-    for d in (DATA_HOME,) + _mirror_dirs():
-        try:
-            p = os.path.join(d, fname)
-            try:
-                if os.path.isfile(p) and os.path.getsize(p) > 65536:
-                    os.remove(p)
-            except Exception:
-                pass
-            if d != DATA_HOME and not os.path.isdir(d):
-                os.makedirs(d)
-            with open(p, "a", encoding="utf-8") as f:
-                f.write(_line)
-            _MIRROR_FAILS[d] = False
-        except Exception:
-            _MIRROR_FAILS[d] = True
-    if _LOG_MIRROR_ON:
-        try:
-            from hearyou import andstore
-            andstore.ms_append(fname, _line)
-        except Exception:
-            pass
-
-
-_MIRROR_FAILS = {}
-
-
-def _mirror_dirs():
-    """v3.5.68: внешние папки-зеркала (Android; зафейлившиеся не повторяем)."""
-    if not _LOG_MIRROR_ON:
-        return ()
-    out = []
-    if not _MIRROR_FAILS.get(LOG_MIRROR_DIR):
-        out.append(LOG_MIRROR_DIR)
-    ad = "/storage/emulated/0/Android/data/org.hearyou.hearyou/files/hearyou_logs"
-    if not _MIRROR_FAILS.get(ad):
-        out.append(ad)
-    return tuple(out)
-
 
 def load_json(path, default):
     try:
