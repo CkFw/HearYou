@@ -682,7 +682,7 @@ def photo_avatar(core, d, online=None):
             circ = Ellipse(texture=tex, size=(d, d), pos=root.pos)
         else:
             circ = Ellipse(size=(d, d), pos=root.pos)
-    if tex is not None and getattr(core, "anim_available", False):
+    if (not ON_ANDROID) and tex is not None and getattr(core, "anim_available", False):
         try:
             core.anim_delay = 0.08
 
@@ -1092,64 +1092,32 @@ def avatar_texture_from_jpeg(data, log=None):
 
 def _avatar_square_jpeg(path, size=256, quality=85, log=None):
     """v3.1.0: квадратный JPEG для аватара (центр-кроп). Без PIL — сырой файл.
-    v3.5.59: Image.draft() — JPEG декодируется СРАЗУ в уменьшенном масштабе.
-    Раньше фото с камеры (12–108 Мп) целиком ложилось в RAM (сотни МБ), Android
-    убивал приложение по памяти — «выбрал фото в проводнике и выкинуло». На ПК
-    памяти много, поэтому там работало. Плюс предохранитель по габаритам
-    (читается из заголовка, бесплатно) и разворот по EXIF."""
-    try:
-        import PIL.Image as PILImage
-    except Exception:
-        PILImage = None
-    # v3.5.62: отметки на каждом нативном шаге — если процесс убьёт внутри
-    # libjpeg, по журналу будет видно, на каком именно вызове
+    v3.5.86: тело возвращено РОВНО к v3.5.55 (которая на устройстве владельца
+    работает): open → convert("RGB") → центр-кроп → resize → JPEG. Draft/EXIF/
+    предохранители 3.5.59-3.5.62 убраны — каждый добавленный шаг был частью
+    цепочки, которая в итоге не работает, а 3.5.55 декодировала полный размер
+    на этом же телефоне без проблем."""
     def _l(m):
         if log:
             try:
                 log(m)
             except Exception:
                 pass
+    try:
+        import PIL.Image as PILImage
+    except Exception:
+        PILImage = None
     if PILImage is not None:
-        _l("конвертация: открываю файл")
-        im = PILImage.open(path)
-        try:
-            w0, h0 = im.size
-        except Exception:
-            w0 = h0 = 0
-        if w0 * h0 > 48000000:   # > 48 Мп — даже не декодируем
-            try:
-                im.close()
-            except Exception:
-                pass
-            raise RuntimeError("фото слишком большое (%dx%d) — выбери поменьше"
-                               % (w0, h0))
-        _l("конвертация: размер %dx%d, формат %s" % (w0, h0, im.format))
-        # draft() выбирает родной масштаб декодера JPEG (1/2..1/8) так, чтобы
-        # результат был не меньше цели — RAM падает в десятки раз
-        try:
-            im.draft("RGB", (size * 2, size * 2))
-        except Exception:
-            pass
-        _l("конвертация: draft готов")
-        try:
-            from PIL import ImageOps
-            im = ImageOps.exif_transpose(im)   # фото с камеры бывает повёрнутым
-        except Exception:
-            pass
-        im = im.convert("RGB")
-        _l("конвертация: декодирована, %dx%d" % im.size)
+        _l("конвертация: открываю файл (как в 3.5.55)")
+        im = PILImage.open(path).convert("RGB")
+        _l("конвертация: декодирована %dx%d" % im.size)
         w, h = im.size
         side = min(w, h)
         im = im.crop(((w - side) // 2, (h - side) // 2,
                       (w + side) // 2, (h + side) // 2)).resize((size, size))
-        _l("конвертация: кроп+ресайз готовы")
         buf = io.BytesIO()
         im.save(buf, format="JPEG", quality=quality)
-        _l("конвертация: JPEG собран")
-        try:
-            im.close()
-        except Exception:
-            pass
+        _l("конвертация: JPEG %dpx готов" % size)
         return buf.getvalue()
     if not str(path).lower().endswith((".jpg", ".jpeg")):
         raise RuntimeError("для этого формата нужен Pillow")
