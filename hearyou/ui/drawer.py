@@ -31,7 +31,7 @@ from hearyou.design import (AV_COLORS, AnimatedAvatar, BG, FIELD, GRAY_BTN,
                             ON_ANDROID, ROW, ROW_ACTIVE, RoundButton, SURFACE,
                             TXT, TXT_MUTED, _avatar_gif, _avatar_square_jpeg,
                             avatar_convert_android, avatar_label,
-                            avatar_read_bytes, avatar_texture_from_jpeg,
+                            avatar_texture_from_jpeg,
                             card_bg, divider,
                             hint_label, icon_button, nick_color, photo_avatar,
                             status_label, styled_button, styled_input)
@@ -303,40 +303,20 @@ class DrawerMixin:
                     # (например, приложение убили посреди записи) валит нативный
                     # загрузчик segfault'ом при запуске. Лечим: файл прочь, флаги
                     # в false, приложение стартует без аватарки.
-                    ok = False
+                    # v3.5.86: загрузка ровно как в v3.5.55 — CoreImage из
+                    # байтов в памяти, БЕЗ PIL-проверки и БЕЗ java. Если
+                    # процесс умрёт внутри CoreImage, маркер останется и
+                    # следующий старт сбросит аватарку (защита от вылета
+                    # по кругу); питоновское исключение ловится тут.
                     try:
-                        from PIL import Image
-                        with Image.open(io.BytesIO(data)) as im:
-                            # v3.5.57: именно полная декодация (load), verify()
-                            # пропускает обрезанные JPEG
-                            im.load()
-                        ok = True
+                        self._my_avatar = CoreImage(
+                            io.BytesIO(data), ext="jpg", nocache=True)
                     except Exception:
-                        ok = False
-                    if ok:
-                        # v3.5.85: CoreImage из байтов — ровно поток v3.5.55,
-                        # который на устройстве владельца работает (без java/GL)
-                        try:
-                            self._my_avatar = CoreImage(
-                                io.BytesIO(data), ext="jpg", nocache=True)
-                        except Exception:
-                            traceback.print_exc()
-                            self._my_avatar = None
+                        traceback.print_exc()
+                        self._my_avatar = None
+                    if self._my_avatar is not None:
                         try:
                             os.remove(AVATAR_LOAD_MARKER)
-                        except Exception:
-                            pass
-                    else:
-                        self._avlog("старт: JPEG-аватарка битая — сбрасываю")
-                        try:
-                            os.remove(AVATAR_PATH)
-                        except Exception:
-                            pass
-                        cfg["avatar_photo"] = False
-                        cfg["avatar_gif"] = False
-                    if not cfg.get("avatar_photo"):
-                        try:
-                            save_json(CONFIG_PATH, cfg)
                         except Exception:
                             pass
         except Exception:
@@ -711,99 +691,37 @@ class DrawerMixin:
 
     def _set_avatar_photo(self, path):
         if ON_ANDROID:
-            # v3.5.74: восстановлен РОВНО поток v3.5.38 (файл-эталон от владельца),
-            # который работал на телефоне: сырые байты -> enc-файл -> cfg ->
-            # текстура из памяти -> виджеты, ВСЁ синхронно на UI-потоке.
-            # В 3.5.38 на Android в этом пути не было ни Pillow, ни pyjnius.
-            # Все «улучшения» v3.5.56-3.5.73 (PIL-воркер, java-декод,
-            # ExifInterface, ByteBuffer-текстуры, фоновые потоки + pyjnius)
-            # только ломали то, что работало. python open первым — как в 3.5.38
-            # по прямому пути; java/MediaStore фолбэки только если open не смог.
+            # v3.5.86: тело возвращено РОВНО к v3.5.55, которая на устройстве
+            # владельца работает: PIL-конверт -> enc-файл -> cfg -> CoreImage
+            # из памяти -> закрыть модал -> виджеты -> статус -> push, ВСЁ
+            # синхронно на UI-потоке, без маркеров, без java-фолбэков, без
+            # фоновых потоков. Поверх — только записи в журнал (_avlog).
+            p = str(path)
             try:
-                try:
-                    _sz = os.path.getsize(str(path))
-                except Exception:
-                    _sz = -1
-                self._avlog("применение: файл %s (%d байт)"
-                            % (str(path)[-80:], _sz))
-                p = str(path)
-                # v3.5.75: маркер и на этапе ПРИМЕНЕНИЯ. Нативный краш try/except
-                # не ловит: если процесс умрёт посреди применения, при следующем
-                # старте _load_my_avatar увидит маркер и отключит аватарку —
-                # вылет-по-кругу стал невозможен в принципе, с ПЕРВОГО перезапуска.
-                try:
-                    with open(AVATAR_LOAD_MARKER, "w") as f:
-                        f.write("apply")
-                except Exception:
-                    pass
-                self.set_conn("Обрабатываю фото…", "")
-                # v3.5.85: конвертация — PIL (_avatar_square_jpeg), ровно как в
-                # v3.5.55, которая на устройстве владельца работает. GIF —
-                # первый кадр тем же PIL (спец-случай убран). Прямой python
-                # open первым (работает по логам), фолбэк — java-чтение байтов
-                # во временный файл, дальше тот же PIL-конверт.
-                try:
-                    data = _avatar_square_jpeg(p, log=self._avlog)
-                except Exception as _ce:
-                    self._avlog("применение: PIL-конверт пути упал (%r) — "
-                                "пробую java-чтение + временный файл"
-                                % (_ce,))
-                    raw = avatar_read_bytes(p, log=self._avlog)
-                    import tempfile
-                    tfd, tfp = tempfile.mkstemp(dir=DATA_HOME)
-                    try:
-                        with os.fdopen(tfd, "wb") as f:
-                            f.write(raw)
-                        data = _avatar_square_jpeg(tfp, log=self._avlog)
-                    finally:
-                        try:
-                            os.remove(tfp)
-                        except Exception:
-                            pass
+                self._avlog("применение: файл " + p[-80:])
+                data = _avatar_square_jpeg(p, log=self._avlog)
                 self._avlog("применение: пишу enc-файл (%d байт)" % len(data))
                 write_enc_file(AVATAR_PATH, data)
                 cfg = load_json(CONFIG_PATH, {})
                 cfg["avatar_photo"] = True
                 cfg["avatar_gif"] = False
                 save_json(CONFIG_PATH, cfg)
-                self._avlog("применение: текстура из памяти (CoreImage, "
-                            "как в 3.5.55)")
+                self._avlog("применение: текстура из памяти (CoreImage)")
                 self._my_avatar = CoreImage(
                     io.BytesIO(read_enc_file(AVATAR_PATH)),
                     ext="jpg", nocache=True)
-                try:
-                    self.close_modal()
-                except Exception:
-                    traceback.print_exc()
-                try:
-                    self._apply_my_avatar_widgets()
-                except Exception:
-                    traceback.print_exc()
+                self.close_modal()
+                self._apply_my_avatar_widgets()
                 self.set_conn("Фото установлено", "ok")
                 self._avlog("применение: готово")
-                # v3.5.75: дошли живыми — маркер применения больше не нужен
                 try:
-                    os.remove(AVATAR_LOAD_MARKER)
+                    self.backend.push_my_prof()
                 except Exception:
                     pass
-
-                def _push_bg():
-                    try:
-                        self.backend.push_my_prof()
-                    except Exception:
-                        pass
-                threading.Thread(target=_push_bg,
-                                 name="hy-prof-push", daemon=True).start()
             except Exception as _e:
                 traceback.print_exc()
                 self._avlog("применение: ОШИБКА " + repr(_e)[:200])
-                # v3.5.75: python-ошибка — маркер применения снимаем сразу
-                try:
-                    os.remove(AVATAR_LOAD_MARKER)
-                except Exception:
-                    pass
                 self.set_conn("Не удалось открыть фото", "bad")
-                self._show_error_popup(_e)
             return
         self._set_avatar_photo_pc(path)
 
@@ -976,37 +894,28 @@ class DrawerMixin:
         except Exception:
             cache[nick] = None
             return None
-        if raw[:4] == b"GIF8":
-            # v3.5.66: GIF-аватар пира — plaintext-кэш-файл + свой плеер кадров
-            # (photo_avatar подпишется на on_texture)
-            try:
+        try:
+            if ON_ANDROID:
+                # v3.5.86: ровно как в v3.5.55 — один CoreImage для всего
+                # (SDL_image сам понимает и JPEG, и первый кадр GIF),
+                # без PIL-костылей и без java-текстур
+                core = CoreImage(io.BytesIO(raw), ext="jpg")
+            elif raw[:4] == b"GIF8":
+                # v3.5.66 (ПК): GIF-аватар пира — plaintext-кэш-файл + свой
+                # плеер кадров (photo_avatar подпишется на on_texture)
                 p = os.path.join(DATA_HOME, "av_peer_"
                                  + md5(nick.encode("utf-8")).hexdigest()[:10]
                                  + ".gif")
                 if not os.path.isfile(p):
                     with open(p, "wb") as f:
                         f.write(raw)
-                if ON_ANDROID:
-                    # v3.5.85: без java/GL-текстур (тихо гасили EventLoop на
-                    # устройстве владельца) — первый кадр GIF через PIL в JPEG
-                    # 256px, дальше CoreImage, как у всего остального
-                    core = avatar_texture_from_jpeg(
-                        _avatar_square_jpeg(p, log=self._avlog))
-                else:
-                    # v3.5.66: свой плеер кадров (PIL + Texture.blit_buffer)
-                    from PIL import Image as _PI
-                    with _PI.open(p) as _im:
-                        _im.load()
-                    core = AnimatedAvatar(p)
-            except Exception:
-                core = None
-        else:
-            try:
-                # v3.5.66: и JPEG пира через PIL + Texture.blit_buffer — МИМО
+                core = AnimatedAvatar(p)
+            else:
+                # v3.5.66 (ПК): JPEG пира через PIL + Texture.blit_buffer — МИМО
                 # системного декодера SDL_image
                 core = avatar_texture_from_jpeg(raw)
-            except Exception:
-                core = None
+        except Exception:
+            core = None
         cache[nick] = core
         return core
 
