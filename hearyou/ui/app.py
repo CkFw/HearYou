@@ -6,7 +6,6 @@ from kivy.app import App
 from kivy.clock import Clock
 from kivy.core.window import Window
 from kivy.metrics import dp
-from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.image import Image
 import os
 import sys
@@ -15,12 +14,8 @@ import traceback
 from hearyou.compat import _SOUND_OK, _TRAY_OK, pystray, winsound
 from hearyou.audio import _SDAudio, is_phone
 from hearyou.backend import Backend
-from hearyou.common import (AVATAR_GIF_PATH, AVATAR_PATH, AVATAR_TEX_PATH,
-                            CONFIG_PATH, DATA_HOME, NICK_RE, VERSION,
-                            _RESOURCE_DIR, _SCRIPT_DIR, _bg_notify_cancel,
-                            _bg_notify_start, boot_state_read, boot_state_write,
-                            debug_log, ensure_file_dir, load_json, save_json)
-from hearyou.design import ACCENT_BTN, BG, _apply_theme
+from hearyou.common import CONFIG_PATH, DATA_HOME, NICK_RE, VERSION, _RESOURCE_DIR, _SCRIPT_DIR, _bg_notify_cancel, _bg_notify_start, ensure_file_dir, load_json
+from hearyou.design import BG, _apply_theme
 from hearyou.ui.actions import ComposeMixin
 from hearyou.ui.call_ui import CallUiMixin
 from hearyou.ui.drawer import DrawerMixin
@@ -38,64 +33,6 @@ class HearyouApp(RegScreenMixin, ChatScreenMixin, DrawerMixin, ChatViewMixin,
             self.title = "HEARYOU v" + VERSION
         except Exception:
             pass
-        # v3.5.58: СТОРОЖ ЗАПУСКА. Ставим флаг «запускаюсь»; снимаем его через 12 с
-        # после успешного старта (а также в on_pause/on_stop). Если при следующем
-        # старте флаг ещё стоит — прошлый запуск упал или завис: тогда аварийный
-        # режим — битая аватарка (частый виновник) сбрасывается, приложение
-        # ГАРАНТИРОВАННО открывается.
-        self._safe_boot = False
-        try:
-            st = boot_state_read()
-            if st.get("booting"):
-                crashes = int(st.get("crashes") or 0) + 1
-                boot_state_write({"booting": True, "crashes": crashes})
-                self._safe_boot = True
-                debug_log("hearyou_error.txt",
-                          "аварийный запуск: прошлый запуск упал (крах №%d) — "
-                          "загрузку аватарки пропускаю" % crashes)
-                # v3.5.63: файлы аватарки больше НЕ стираем — если падение
-                # случилось ПОСЛЕ сохранения фото, данные валидны и просто
-                # подхватятся при следующем обычном запуске. Цикл «упало —
-                # не открывается» рвётся и без удаления: эту загрузку скипаем.
-            else:
-                boot_state_write({"booting": True, "crashes": 0})
-        except Exception:
-            traceback.print_exc()
-        # v3.5.58: исключения в колбэках Kivy больше не убивают приложение —
-        # пишем traceback в журнал и продолжаем работать
-        try:
-            from kivy.base import ExceptionManager
-
-            def _hy_kivy_exc(exc):
-                debug_log("hearyou_error.txt",
-                          "Kivy callback: " + repr(exc) + "\n"
-                          + traceback.format_exc())
-                return True
-            ExceptionManager.add_handler(_hy_kivy_exc)
-        except Exception:
-            pass
-        try:
-            import threading as _th
-
-            def _hy_thread_exc(a):
-                try:
-                    nm = a.thread.name if a.thread is not None else "?"
-                except Exception:
-                    nm = "?"
-                debug_log("hearyou_error.txt",
-                          "Поток " + nm + ": "
-                          + "".join(traceback.format_exception(
-                              a.exc_type, a.exc_value, a.exc_traceback)))
-            _th.excepthook = _hy_thread_exc
-        except Exception:
-            pass
-        Clock.schedule_once(self._boot_ok, 12)
-        # v3.5.63: отчёт показываем СРАЗУ (через 1.5 с), а не после 12-секундного
-        # _boot_ok — раньше пользователь успевал снова выбрать фото и упасть,
-        # не увидев отчёт ни разу
-        if getattr(self, "_safe_boot", False):
-            Clock.schedule_once(
-                lambda dt: self._show_crash_report(), 1.5)
         Window.clearcolor = BG
         try:
             Window.softinput_mode = "below_target"
@@ -152,15 +89,6 @@ class HearyouApp(RegScreenMixin, ChatScreenMixin, DrawerMixin, ChatViewMixin,
                 traceback.print_exc()
 
         # v3.1.0: своё фото-аватар из кэша
-        # v3.5.76: грузим при ЛЮБОМ старте, включая аварийный. Раньше в
-        # safe-boot загрузка пропускалась, а таймер через 10 с вслепую стирал
-        # маркер — при этом файлы аватарки и cfg avatar_photo=True оставались
-        # (v3.5.63), и следующий обычный старт грузил отравленную аватарку тем
-        # же нативно падающим кодом — вылет-по-кругу возвращался со второго
-        # перезапуска. Теперь маркер-ветка в _load_my_avatar всегда срабатывает
-        # в build(): видит маркер — отключает аватарку, чистит файлы, снимает
-        # маркер. Таймер-стиратель удалён — стирать маркер может только сама
-        # загрузка.
         try:
             self._load_my_avatar()
         except Exception:
@@ -311,113 +239,7 @@ class HearyouApp(RegScreenMixin, ChatScreenMixin, DrawerMixin, ChatViewMixin,
             return True
         return False
 
-    def _boot_ok(self, dt):
-        """v3.5.58: приложение 12 секунд прожило — считаем запуск удачным."""
-        try:
-            boot_state_write({"booting": False, "crashes": 0})
-        except Exception:
-            pass
-        if getattr(self, "_safe_boot", False):
-            # v3.5.63: отчёт уже показан при старте — тут только статус
-            try:
-                self.set_conn("Аварийный запуск — скинь лог из отчёта", "warn")
-            except Exception:
-                pass
-
-    def _crash_report_text(self):
-        """v3.5.62: хвост журналов одним текстом — для экрана и для «Поделиться».
-        v3.5.65: добавлен hearyou_native.txt — стек потоков при НАТИВНОМ креше
-        (пишет faulthandler; без него нативный креш не оставляет следов)."""
-        parts = []
-        for fname in ("hearyou_native.txt", "hearyou_error.txt",
-                      "hearyou_avatar_log.txt", "hearyou_logcat.txt"):
-            try:
-                with open(os.path.join(DATA_HOME, fname), "r",
-                          encoding="utf-8", errors="replace") as f:
-                    txt = f.read()[-1200:]
-                if txt.strip():
-                    parts.append("== " + fname + " ==" + chr(10) + txt)
-            except Exception:
-                pass
-        return (chr(10) + chr(10)).join(parts) or "журналы пусты"
-
-    def _show_crash_report(self):
-        """v3.5.59: после аварийного запуска показываем хвост журналов на экране
-        (можно заскринить и прислать) — вместо logcat/adb.
-        v3.5.62: добавлена кнопка «Поделиться логом» — на Android открывает
-        системное меню «поделиться текстом», на ПК копирует в буфер."""
-        body = self._crash_report_text()
-        from kivy.uix.label import Label as _KLabel
-        from kivy.uix.scrollview import ScrollView as _SV
-        lbl = _KLabel(text=body, markup=False, font_size=dp(11),
-                      halign="left", valign="top",
-                      size_hint=(1, None), height=dp(200),
-                      color=(0.85, 0.87, 0.9, 1))
-        lbl.bind(width=lambda i, w: setattr(i, "text_size", (w, None)))
-        lbl.bind(texture_size=lambda i, s: setattr(i, "height", s[1]))
-        sv = _SV(size_hint=(1, None), height=dp(330), bar_width=dp(2))
-        sv.add_widget(lbl)
-        row = BoxLayout(size_hint_y=None, height=dp(48), spacing=dp(8))
-        row.add_widget(self._modal_btn("Поделиться логом", None,
-                                       lambda i: self._share_log(body)))
-        row.add_widget(self._modal_btn("Понятно", ACCENT_BTN,
-                                       lambda i: self.close_modal()))
-        self._show_modal("Отчёт после аварийного запуска", [sv, row])
-
-    def _share_log(self, body):
-        """v3.5.62: отправить журнал куда угодно (на Android — системное
-        «поделиться», на ПК — буфер обмена)."""
-        try:
-            from kivy.core.clipboard import Clipboard
-            Clipboard.copy(body)
-        except Exception:
-            pass
-        try:
-            from kivy.utils import platform as _plat
-            if _plat == "android":
-                from hearyou.audio import _jni
-                autoclass, _ja = _jni()
-                Intent = autoclass("android.content.Intent")
-                JString = autoclass("java.lang.String")
-                it = Intent(Intent.ACTION_SEND)
-                it.setType("text/plain")
-                it.putExtra(Intent.EXTRA_TEXT, JString(body))
-                PyAct = autoclass("org.kivy.android.PythonActivity")
-                PyAct.mActivity.startActivity(
-                    Intent.createChooser(it, JString("Журнал HearYou")))
-                self.set_conn("Журнал отправлен в «поделиться»", "ok")
-                return
-        except Exception:
-            traceback.print_exc()
-        self.set_conn("Журнал скопирован в буфер обмена", "ok")
-
-    def on_pause(self):
-        # v3.5.59: флаг «booting» здесь больше НЕ снимаем. Раньше он снимался —
-        # и краш сразу после возврата из системного проводника (SAF) не
-        # считался крахом: следующий старт шёл обычным путём и падал снова.
-        return True
-
-    def on_resume(self):
-        # v3.5.59: вернулись в приложение (из проводника и т.п.) — снова под
-        # наблюдением: если упадём в течение 12 с, следующий старт будет
-        # аварийным сразу, а не со второй попытки
-        try:
-            boot_state_write({"booting": True,
-                              "crashes": int(boot_state_read().get("crashes")
-                                             or 0)})
-        except Exception:
-            pass
-        try:
-            Clock.unschedule(self._boot_ok)
-        except Exception:
-            pass
-        Clock.schedule_once(self._boot_ok, 12)
-
     def on_stop(self):
-        try:
-            boot_state_write({"booting": False, "crashes": 0})
-        except Exception:
-            pass
         self._tray_stop()
         # v3.5.32: убрать фоновое уведомление Android при выходе
         try:
@@ -779,53 +601,6 @@ def main():
         except Exception:
             pass
 
-    # v3.5.83: называем виновника остановки loop. stopTouchApp вызывается
-    # динамически (from kivy.base import stopTouchApp внутри функций kivy),
-    # поэтому подмена атрибута модуля срабатывает. Единственный тихий путь
-    # без stopTouchApp — «app_terminating» (SDL_APP_TERMINATING), его видно
-    # по крошке «App.run() ВЕРНУЛСЯ» без предшествующего «stopTouchApp».
-    try:
-        import kivy.base as _kb
-
-        _orig_stop = _kb.stopTouchApp
-
-        def _logged_stop(*a, **k):
-            try:
-                debug_log("hearyou_error.txt",
-                          "stopTouchApp вызван из:\n"
-                          + "".join(traceback.format_stack()[:-1]))
-            except Exception:
-                pass
-            return _orig_stop(*a, **k)
-
-        _kb.stopTouchApp = _logged_stop
-    except Exception:
-        pass
-    debug_log("hearyou_error.txt", "=== App.run() стартует ===")
-    # v3.5.84: называем SDL-событие, остановившее loop. Логи v3.5.83
-    # доказали: SIGABRT исчез (страховка работает), аватарка применяется
-    # и грузится мгновенно, НО EventLoop тихо останавливается ~1 с после
-    # создания текстуры аватарки — stopTouchApp в крошке вызван из finally
-    # runTouchApp, т.е. quit кто-то поставил ДО него, молча. Единственный
-    # тихий путь — _event_filter('app_terminating') (SDL_APP_TERMINATING,
-    # активити уничтожается). Логируем ВСЕ события жизненного цикла.
-    try:
-        from kivy.core.window.window_sdl2 import WindowSDL as _WS
-
-        _orig_ef = _WS._event_filter
-
-        def _logged_ef(_self, action, *a, **k):
-            try:
-                if str(action).startswith("app_"):
-                    debug_log("hearyou_error.txt",
-                              "SDL event: " + str(action))
-            except Exception:
-                pass
-            return _orig_ef(_self, action, *a, **k)
-
-        _WS._event_filter = _logged_ef
-    except Exception:
-        pass
     try:
         HearyouApp().run()
     except BaseException:
@@ -841,44 +616,3 @@ def main():
         try:
             input("[Нажми Enter чтобы закрыть] ")
         except Exception:            pass
-    debug_log("hearyou_error.txt",
-              "=== App.run() ВЕРНУЛСЯ (EventLoop остановлен) ===")
-    # v3.5.84: снимок logcat ИМЕННО в момент остановки loop — из буфера ещё
-    # живого процесса видно, кто уничтожил активити (java-исключение,
-    # finish(), ActivityManager) — при следующем старте это уже вымыто.
-    try:
-        import subprocess as _spq
-        _qout = _spq.run(["logcat", "-d"], stdout=_spq.PIPE,
-                         stderr=_spq.DEVNULL,
-                         timeout=6).stdout.decode("utf-8", "replace")
-        if _qout.strip():
-            _qtail = _qout[-60000:]
-            from hearyou.common import DATA_HOME as _DHQ
-            with open(os.path.join(_DHQ, "hearyou_quit_logcat.txt"),
-                      "w", encoding="utf-8", errors="replace") as _fq:
-                _fq.write(_qtail)
-            try:
-                from hearyou import andstore as _asq
-                _asq.ms_append("hearyou_quit_logcat.txt", _qtail)
-            except Exception:
-                pass
-    except Exception:
-        pass
-    # v3.5.83: НЕ даём интерпретатору финализироваться. Дамп краша v3.5.82
-    # показал точный механизм «вылета при закрытии»: EventLoop.quit →
-    # App.run() вернулся → CPython финализируется → ещё живое событие тапа
-    # доходит до PyGILState_Ensure → take_gil видит tstate_must_exit →
-    # PyThread_exit_thread → pthread_exit → TLS-деструктор libSDL2 зовёт
-    # DetachCurrentThread на Java-потоке с живыми Java-кадрами → ART SIGABRT
-    # «attempting to detach while still running code» → системный диалог
-    # «приложение вылетело» при КАЖДОМ закрытии. Блокирующий сон держит
-    # main-поток живым: активити уже доуничтожается своим ходом, процесс
-    # остаётся кэшированным и убирается системой без краша.
-    try:
-        from kivy.utils import platform as _pf
-        if _pf == "android":
-            import time as _t
-            while True:
-                _t.sleep(60)
-    except Exception:
-        pass
