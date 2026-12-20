@@ -210,6 +210,7 @@ class ChatScreenMixin:
         scroll.add_widget(self.log_grid)
         msg_area = FloatLayout()
         msg_area.add_widget(scroll)
+        self.msg_area = msg_area   # v3.5.88: обои чата рисуются в его canvas
         main.add_widget(msg_area)
 
         # ---- панель ввода
