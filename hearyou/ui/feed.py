@@ -61,6 +61,12 @@ class ChatViewMixin:
 
     def _rebuild_messages_now(self):
         self._rb_pending = False
+        # v3.5.88: обои следуют за активным чатом (защита от повтора внутри —
+        # повторный вызов с тем же файлом ничего не перезагружает)
+        try:
+            self._apply_wallpaper()
+        except Exception:
+            traceback.print_exc()
         grid = self.log_grid
         grid.clear_widgets()
         self._file_rows = {}

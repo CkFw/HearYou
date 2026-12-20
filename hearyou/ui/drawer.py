@@ -15,11 +15,14 @@ from kivy.uix.label import Label
 from kivy.uix.scrollview import ScrollView
 from kivy.uix.widget import Widget
 import base64
+import hashlib
 import io
 import os
+import threading
+import time
 import traceback
 from hearyou.audio import is_phone
-from hearyou.common import ACCENT_BTN, AVATAR_PATH, CONFIG_PATH, HIST_PAGE, MUTED, OK, PEERS_PATH, VERSION, esc, load_json, load_store, read_enc_file, save_json, write_enc_file
+from hearyou.common import ACCENT_BTN, AVATAR_PATH, CONFIG_PATH, DATA_HOME, HIST_PAGE, MUTED, OK, PEERS_PATH, VERSION, esc, load_json, load_store, read_enc_file, save_json, write_enc_file
 from hearyou.design import AV_COLORS, BG, FIELD, GRAY_BTN, ROW, ROW_ACTIVE, RoundButton, SURFACE, TXT, TXT_MUTED, _avatar_square_jpeg, avatar_label, card_bg, divider, hint_label, icon_button, nick_color, photo_avatar, status_label, styled_button, styled_input
 class DrawerMixin:
     def _build_sidebar(self, root, phone):
@@ -264,7 +267,40 @@ class DrawerMixin:
             self._drawer_av = new
 
     def _open_avatar_picker(self):
-        """Выбор файла фото (ПК: домашняя папка/Pictures; Android: DCIM и т.п.)."""
+        """v3.5.88: выбор фото профиля — СИСТЕМНЫЙ проводник ОС на всех
+        платформах (ПК — диалог Windows/zenity, Android — SAF), как у кнопки
+        «Файл». Встроенный Kivy-выборщик остался запасным вариантом."""
+        if self.modal_open:
+            return
+        self._pick_image_os(
+            "Выбрать фото или GIF для профиля",
+            lambda p: self._set_avatar_photo(p))
+
+    def _pick_image_os(self, title, cb):
+        """v3.5.88: выбрать изображение через проводник ОС.
+        cb(path) зовётся в Kivy-потоке; пользователь отменил — cb не зовётся."""
+        try:
+            from kivy.utils import platform as _plat
+        except Exception:
+            _plat = ""
+        if _plat == "android":
+            self._android_pick_image(cb)
+            return
+        native = self._native_pick_file()
+        if native == "__cancel__":
+            return
+        if native:
+            try:
+                if os.path.isfile(native):
+                    cb(native)
+            except Exception:
+                traceback.print_exc()
+                self.set_conn("Файл недоступен", "bad")
+            return
+        self._show_image_chooser_fallback(cb)
+
+    def _show_image_chooser_fallback(self, cb):
+        """v3.5.88: запасной выборщик (Kivy FileChooser) с колбэком."""
         if self.modal_open:
             return
         start = os.path.expanduser("~")
@@ -285,7 +321,7 @@ class DrawerMixin:
         fc = FileChooserListView(path=start, size_hint=(1, None),
                                  height=dp(300),
                                  filters=["*.jpg", "*.jpeg", "*.png",
-                                          "*.webp", "*.bmp"])
+                                          "*.gif", "*.webp", "*.bmp"])
         # v3.1.3: навигация — «вверх», «домой» и выбор диска (ПК) / быстрые
         # папки (Android). Без неё из домашней папки не добраться до других
         # дисков, а подняться выше стартовой папки вообще невозможно.
@@ -332,17 +368,409 @@ class DrawerMixin:
                                          lambda i, q=dr: _go(q)))
         row = BoxLayout(size_hint_y=None, height=dp(48), spacing=dp(8))
         row.add_widget(self._modal_btn("Выбрать", ACCENT_BTN,
-                                       lambda i: self._pick_avatar_file(fc)))
+                                       lambda i: self._chooser_pick(fc, cb)))
         row.add_widget(self._modal_btn("Закрыть", GRAY_BTN,
                                        lambda i: self.close_modal()))
-        self._show_modal("Установить фото", [hnav, fc, row])
+        self._show_modal("Выбрать изображение", [hnav, fc, row])
 
-    def _pick_avatar_file(self, fc):
+    def _chooser_pick(self, fc, cb):
         sel = list(getattr(fc, "selection", []) or [])
         if not sel:
             self.set_conn("Файл не выбран", "warn")
             return
-        self._set_avatar_photo(sel[0])
+        self.close_modal()
+        cb(sel[0])
+
+    def _android_pick_image(self, cb):
+        """v3.5.88: системный проводник Android (SAF, ACTION_OPEN_DOCUMENT,
+        image/* — включает фото и GIF). Механизм тот же, что у кнопки «Файл»
+        (v3.5.43, проверен на устройстве владельца): результат копируется
+        в кэш приложения фоновым потоком, колбэк — в Kivy-потоке."""
+        try:
+            from hearyou.audio import _jni
+            autoclass, ja = _jni()
+            import android.activity as _aact
+        except Exception as e:
+            self.set_conn("Проводник недоступен: " + str(e)[:60], "bad")
+            return
+        activity = None
+        for cls in ("org.kivy.android.PythonActivity",
+                    "ru.iiec.pydroid3.PydroidActivity",
+                    "ru.iiec.pydroid3.MainActivity"):
+            try:
+                activity = getattr(autoclass(cls), "mActivity", None)
+            except Exception:
+                activity = None
+            if activity is not None:
+                break
+        if activity is None:
+            self.set_conn("Android-activity не найдена", "bad")
+            return
+        Intent = autoclass("android.content.Intent")
+        it = Intent(Intent.ACTION_OPEN_DOCUMENT)
+        it.setType("image/*")
+        it.addCategory(Intent.CATEGORY_OPENABLE)
+
+        def _res(req, res_code, data):
+            try:
+                _aact.unbind(on_activity_result=_res)
+            except Exception:
+                pass
+            if req != 4246:
+                return
+            if res_code != -1 or data is None:
+                self.set_conn("Файл не выбран", "warn")
+                return
+            self.set_conn("Копирую файл…", "")
+            threading.Thread(
+                target=self._image_saf_worker,
+                args=(autoclass, ja, activity, data.getData(), cb),
+                name="hy-img-saf", daemon=True).start()
+
+        _aact.bind(on_activity_result=_res)
+        try:
+            activity.startActivityForResult(it, 4246)
+        except Exception as e:
+            traceback.print_exc()
+            try:
+                _aact.unbind(on_activity_result=_res)
+            except Exception:
+                pass
+            self.set_conn("Проводник не открылся: " + str(e)[:60], "bad")
+
+    def _image_saf_worker(self, autoclass, ja, activity, uri, cb):
+        """v3.5.88: копия content:// URI выбранного изображения в кэш
+        приложения (в фоне), затем cb(путь) в Kivy-потоке. Механизм копии —
+        ровно из «Файл» (v3.5.51): FileChannel.transferFrom, Python трогает
+        только готовый файл."""
+        try:
+            from hearyou.audio import _JavaBytes
+            jb = _JavaBytes(autoclass, ja)
+            resolver = activity.getContentResolver()
+            src_size = -1
+            try:
+                cur = resolver.query(uri, None, None, None, None)
+                if cur is not None:
+                    try:
+                        if cur.moveToFirst():
+                            _oc = autoclass("android.provider.OpenableColumns")
+                            idx = cur.getColumnIndex(_oc.SIZE)
+                            if idx >= 0 and not cur.isNull(idx):
+                                src_size = cur.getLong(idx)
+                    finally:
+                        cur.close()
+            except Exception:
+                src_size = -1
+            cache = str(activity.getCacheDir().getAbsolutePath())
+            out_dir = os.path.join(cache, "pick")
+            os.makedirs(out_dir, exist_ok=True)
+            out_path = os.path.join(out_dir, "imagepick")
+
+            def _copy_java():
+                Channels = autoclass("java.nio.channels.Channels")
+                FOS = autoclass("java.io.FileOutputStream")
+                inp = resolver.openInputStream(uri)
+                copied = 0
+                try:
+                    for _attempt in range(3):
+                        try:
+                            fos = FOS(out_path)
+                            try:
+                                ch_out = fos.getChannel()
+                                ch_in = Channels.newChannel(inp)
+                                try:
+                                    pos = 0
+                                    while True:
+                                        n = ch_out.transferFrom(ch_in, pos,
+                                                                1 << 20)
+                                        if n <= 0:
+                                            break
+                                        pos += n
+                                    copied = pos
+                                finally:
+                                    try:
+                                        ch_in.close()
+                                    except Exception:
+                                        pass
+                                    try:
+                                        ch_out.close()
+                                    except Exception:
+                                        pass
+                            finally:
+                                try:
+                                    fos.close()
+                                except Exception:
+                                    pass
+                            break
+                        except Exception:
+                            if _attempt == 2:
+                                raise
+                            time.sleep(0.05)
+                            try:
+                                inp.close()
+                            except Exception:
+                                pass
+                            inp = resolver.openInputStream(uri)
+                    return copied
+                finally:
+                    try:
+                        inp.close()
+                    except Exception:
+                        pass
+
+            def _copy_stream():
+                inp = resolver.openInputStream(uri)
+                copied = 0
+                try:
+                    buf = jb.make(49152)
+                    with open(out_path, "wb") as f:
+                        while True:
+                            n = -1
+                            for _try in range(3):
+                                try:
+                                    n = inp.read(buf, 0, 49152)
+                                    break
+                                except Exception:
+                                    time.sleep(0.05)
+                            if n <= 0:
+                                break
+                            f.write(jb.captured(buf, n))
+                            copied += n
+                    return copied
+                finally:
+                    try:
+                        inp.close()
+                    except Exception:
+                        pass
+
+            try:
+                try:
+                    _copy_java()
+                except Exception:
+                    traceback.print_exc()
+                    _copy_stream()
+                size = os.path.getsize(out_path)
+                if src_size >= 0 and size != src_size:
+                    _copy_java()
+                    size = os.path.getsize(out_path)
+                    if size != src_size:
+                        raise IOError("копия %d из %d байт"
+                                      % (size, src_size))
+                if size <= 0:
+                    raise IOError("пустая копия")
+                Clock.schedule_once(lambda dt, p=out_path: cb(p))
+            except Exception as e:
+                traceback.print_exc()
+                Clock.schedule_once(
+                    lambda dt, m="Файл не скопировался: " + str(e)[:60]:
+                        self.set_conn(m, "bad"))
+        except Exception as e:
+            traceback.print_exc()
+            Clock.schedule_once(
+                lambda dt, m="Файл не скопировался: " + str(e)[:60]:
+                    self.set_conn(m, "bad"))
+
+    # ------------------------------------------------------------- обои чата
+    def _wall_file(self, key):
+        """v3.5.88: путь к файлу обоев чата (jpg или gif) или None."""
+        if not key:
+            return None
+        base = os.path.join(DATA_HOME, "wallpapers",
+                            "wall_" + hashlib.md5(
+                                key.encode("utf-8")).hexdigest()[:12])
+        for ext in (".gif", ".jpg"):
+            if os.path.isfile(base + ext):
+                return base + ext
+        return None
+
+    def _set_wallpaper(self, key, path):
+        """v3.5.88: установить локальные обои чата (видны ТОЛЬКО у себя).
+        Фото — PIL, длинная сторона ≤1280, JPEG q88; GIF — файл целиком
+        (анимация кадрами PIL + Clock)."""
+        self.close_modal()
+        try:
+            wdir = os.path.join(DATA_HOME, "wallpapers")
+            os.makedirs(wdir, exist_ok=True)
+            base = os.path.join(DATA_HOME, "wallpapers",
+                                "wall_" + hashlib.md5(
+                                    key.encode("utf-8")).hexdigest()[:12])
+            for ext in (".gif", ".jpg"):
+                try:
+                    if os.path.isfile(base + ext):
+                        os.remove(base + ext)
+                except Exception:
+                    pass
+            with open(path, "rb") as f:
+                head = f.read(8)
+            if head[:4] == b"GIF8":
+                try:
+                    if os.path.getsize(path) > 15 * 1024 * 1024:
+                        raise RuntimeError("GIF больше 15 МБ")
+                    import shutil
+                    shutil.copyfile(path, base + ".gif")
+                except Exception:
+                    raise
+            else:
+                import PIL.Image as PImage
+                im = PImage.open(path).convert("RGB")
+                w, h = im.size
+                side = max(w, h)
+                if side > 1280:
+                    k = 1280.0 / side
+                    im = im.resize((max(1, int(w * k)),
+                                    max(1, int(h * k))))
+                im.save(base + ".jpg", format="JPEG", quality=88)
+            self.set_conn("Обои установлены (видны только вам)", "ok")
+        except Exception as e:
+            traceback.print_exc()
+            self.set_conn("Обои не установились: " + str(e)[:60], "bad")
+            return
+        if key == self.active_key:
+            self._apply_wallpaper()
+
+    def _clear_wallpaper(self, key):
+        """v3.5.88: убрать локальные обои чата."""
+        self.close_modal()
+        base = os.path.join(DATA_HOME, "wallpapers",
+                            "wall_" + hashlib.md5(
+                                key.encode("utf-8")).hexdigest()[:12])
+        for ext in (".gif", ".jpg"):
+            try:
+                if os.path.isfile(base + ext):
+                    os.remove(base + ext)
+            except Exception:
+                pass
+        self._wall_sig = None
+        if key == self.active_key:
+            self._apply_wallpaper()
+        self.set_conn("Обои убраны", "ok")
+
+    def _wall_stop_anim(self):
+        ev = getattr(self, "_wall_ev", None)
+        if ev is not None:
+            try:
+                ev.cancel()
+            except Exception:
+                pass
+            self._wall_ev = None
+
+    def _apply_wallpaper(self):
+        """v3.5.88: показать обои активного чата за лентой сообщений.
+        Рисуем в canvas.before msg_area — под всем содержимым. Фото —
+        одна текстура CoreImage; GIF — кадры PIL + Clock. Cover-fit."""
+        ma = getattr(self, "msg_area", None)
+        if ma is None:
+            return
+        key = self.active_key
+        f = self._wall_file(key)
+        try:
+            sig = (key, os.path.getmtime(f) if f else None)
+        except Exception:
+            sig = (key, None)
+        if getattr(self, "_wall_sig", None) == sig \
+                and getattr(self, "_wall_rect", None) is not None:
+            return
+        self._wall_sig = sig
+        self._wall_stop_anim()
+        rect = getattr(self, "_wall_rect", None)
+        if rect is None:
+            with ma.canvas.before:
+                self._wall_col = Color(1, 1, 1, 0)
+                self._wall_rect = Rectangle(pos=ma.pos, size=ma.size)
+            rect = self._wall_rect
+            ma.bind(pos=lambda i, p: self._wall_place(), size=lambda i, s:
+                    self._wall_place())
+
+        def _hide():
+            self._wall_col.rgba = (1, 1, 1, 0)
+            rect.texture = None
+
+        if f is None:
+            _hide()
+            return
+        try:
+            with open(f, "rb") as fh:
+                head = fh.read(4)
+            if head == b"GIF8":
+                import PIL.Image as PImage
+                from kivy.graphics.texture import Texture
+                im = PImage.open(f)
+                try:
+                    n = int(getattr(im, "n_frames", 1))
+                except Exception:
+                    n = 1
+                n = max(1, min(n, 16))
+                frames = []
+                durs = []
+                for i in range(n):
+                    try:
+                        im.seek(i)
+                    except EOFError:
+                        break
+                    fr = im.convert("RGB")
+                    w, h = fr.size
+                    side = max(w, h)
+                    if side > 720:
+                        k = 720.0 / side
+                        fr = fr.resize((max(1, int(w * k)),
+                                        max(1, int(h * k))))
+                    tex = Texture.create(size=fr.size)
+                    tex.blit_buffer(fr.tobytes(), colorfmt="rgb",
+                                    bufferfmt="ubyte")
+                    frames.append(tex)
+                    try:
+                        durs.append(int(im.info.get("duration") or 100))
+                    except Exception:
+                        durs.append(100)
+                if not frames:
+                    _hide()
+                    return
+                self._wall_frames = frames
+                self._wall_i = 0
+                rect.texture = frames[0]
+                self._wall_col.rgba = (1, 1, 1, 1)
+                dur = max(0.05, min(0.5, (sum(durs) / float(len(durs)))
+                                        / 1000.0))
+                self._wall_ev = Clock.schedule_interval(self._wall_tick, dur)
+            else:
+                self._wall_frames = None
+                tex = CoreImage(f, nocache=True).texture
+                rect.texture = tex
+                self._wall_col.rgba = (1, 1, 1, 1)
+        except Exception:
+            traceback.print_exc()
+            _hide()
+            return
+        self._wall_place()
+
+    def _wall_tick(self, dt):
+        frames = getattr(self, "_wall_frames", None)
+        if not frames:
+            return
+        self._wall_i = (getattr(self, "_wall_i", 0) + 1) % len(frames)
+        rect = getattr(self, "_wall_rect", None)
+        if rect is not None:
+            rect.texture = frames[self._wall_i]
+
+    def _wall_place(self):
+        """v3.5.88: cover-fit обоев в области ленты."""
+        ma = getattr(self, "msg_area", None)
+        rect = getattr(self, "_wall_rect", None)
+        if ma is None or rect is None:
+            return
+        tex = rect.texture
+        aw, ah = ma.size
+        rect.pos = ma.pos
+        rect.size = (aw, ah)
+        if tex is None:
+            return
+        tw, th = tex.size
+        if tw <= 0 or th <= 0 or aw <= 0 or ah <= 0:
+            return
+        k = max(aw / float(tw), ah / float(th))
+        dw, dh = tw * k, th * k
+        rect.pos = (ma.x + (aw - dw) / 2.0, ma.y + (ah - dh) / 2.0)
+        rect.size = (dw, dh)
 
     def _set_avatar_photo(self, path):
         try:
@@ -699,6 +1127,16 @@ class DrawerMixin:
     def delete_chat(self, key):
         self.close_chat_page()
         self.backend.delete_session(key)
+        # v3.5.88: обои удалённого чата больше не нужны
+        base = os.path.join(DATA_HOME, "wallpapers",
+                            "wall_" + hashlib.md5(
+                                key.encode("utf-8")).hexdigest()[:12])
+        for ext in (".gif", ".jpg"):
+            try:
+                if os.path.isfile(base + ext):
+                    os.remove(base + ext)
+            except Exception:
+                pass
         # v2.9.2: удалили активный чат — снова «ничего не выбрано»
         if self.active_key == key:
             self.active_key = None

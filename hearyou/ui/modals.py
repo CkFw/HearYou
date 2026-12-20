@@ -503,9 +503,17 @@ class ModalMixin:
         if self.call_open:
             return
         self.menu_key = key
+        # v3.5.88: обои чата — кнопка всегда, «убрать» только когда стоят
         rows = [
             self._modal_btn("Профиль", GRAY_BTN,
                             lambda i: self.open_profile(key)),
+            self._modal_btn("Обои…", GRAY_BTN,
+                            lambda i: self.menu_wallpaper(key)),
+        ]
+        if self._wall_file(key) is not None:
+            rows.append(self._modal_btn("Убрать обои", RED_BTN,
+                                        lambda i: self._clear_wallpaper(key)))
+        rows += [
             self._modal_btn("Переподключиться", ACCENT_BTN,
                             lambda i: self.menu_reconnect(key)),
             self._modal_btn("Удалить чат", RED_BTN,
@@ -516,6 +524,14 @@ class ModalMixin:
         sess = self.backend.sessions.get(key)
         nick = sess.nick if sess else key
         self._show_modal("Чат: " + nick, rows)
+
+    def menu_wallpaper(self, key):
+        """v3.5.88: локальные обои чата — системный проводник ОС, фото или
+        GIF. Видны только у того, кто их поставил (никуда не отправляются)."""
+        self.close_modal()
+        self._pick_image_os(
+            "Выбрать фото или GIF для обоев чата",
+            lambda p: self._set_wallpaper(key, p))
 
     def menu_reconnect(self, key):
         self.close_modal()
